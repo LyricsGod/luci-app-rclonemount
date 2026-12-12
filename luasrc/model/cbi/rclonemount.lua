@@ -42,6 +42,14 @@ o = s:option(Value, "alist_url", translate("OpenList 根地址"))
 o.default = "http://127.0.0.1:5244"
 o.description = translate("启动时探测服务是否就绪用，填根地址（不带 /dav）。同机务必用 127.0.0.1")
 
+o = s:option(Value, "rc_addr", translate("rclone 控制端口"))
+o.default = "127.0.0.1:5574"
+o.datatype = "hostport"
+o.description = translate(
+	"「刷新目录缓存」通过这个端口让 rclone 重新读目录，必须固定且不被占用。" ..
+	"默认 5574 是为了避开 5572（部分固件用它跑 rclone rcd）和 5573。" ..
+	"改完需要「重新挂载」才生效")
+
 -- ============================ WebDAV ============================
 s = m:section(NamedSection, "webdav", "webdav", translate("WebDAV 设置"))
 s.addremove = false

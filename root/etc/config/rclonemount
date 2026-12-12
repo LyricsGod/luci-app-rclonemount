@@ -6,6 +6,7 @@ config rclonemount 'main'
 	option cachedir '/mnt/nvme0n1p5/Caches/Rclone'
 	option logfile '/mnt/nvme0n1p5/Logs/rclone-alist.log'
 	option alist_url 'http://127.0.0.1:5244'
+	option rc_addr '127.0.0.1:5574'
 
 config webdav 'webdav'
 	option sync '1'

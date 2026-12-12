@@ -118,15 +118,37 @@ local function back()
 	http.redirect(dsp.build_url("admin/status/rclonemount/status"))
 end
 
+-- 把一次性提示存进会话，跳到状态页后由页面取走显示。
+-- 以前这里用 2>/dev/null 把输出全吞了，刷新失败时界面毫无反馈，
+-- 用户只会以为「点了没反应」。
+local function flash(msg, kind)
+	local s = http.getsession()
+	s.rclonemount_flash = msg or ""
+	s.rclonemount_flash_kind = kind or "info"
+end
+
 function action_status()
+	local s = http.getsession()
+	local flash_msg, flash_kind = s.rclonemount_flash, s.rclonemount_flash_kind
+	s.rclonemount_flash, s.rclonemount_flash_kind = nil, nil
 	luci.template.render("rclonemount/status", {
 		info  = collect(),
-		token = dsp.context.authtoken or ""
+		token = dsp.context.authtoken or "",
+		flash = flash_msg,
+		flash_kind = flash_kind
 	})
 end
 
 function action_refresh()
-	util.exec(CTRL .. " refresh 2>/dev/null")
+	-- 保留 stderr，失败原因要能显示到界面上
+	local out = util.exec(CTRL .. " refresh 2>&1") or ""
+	out = out:gsub("%s+$", "")
+	if out == "" then out = "已刷新目录缓存" end
+	if out:find("失败") or out:find("未找到挂载进程") then
+		flash(out, "error")
+	else
+		flash(out, "info")
+	end
 	back()
 end
 

@@ -55,6 +55,9 @@ load_conf() {
 	ATTR_TIMEOUT=$(cfg cache attr_timeout "1h")
 	# 缓存巡检间隔。调大可减少日志里的缓存报告频率
 	CACHE_POLL=$(cfg cache poll_interval "1m")
+	# rclone 远程控制端口：刷新目录缓存走 vfs/refresh，必须固定一个本机端口。
+	# 选 5574 是为了避开 5572（有些固件用它跑 rclone rcd）和 5573。
+	RC_ADDR=$(cfg main rc_addr "127.0.0.1:5574")
 
 	# --- 并发与重试 ---
 	TRANSFERS=$(cfg network transfers "4")
@@ -82,6 +85,29 @@ load_conf() {
 
 is_mounted() {
 	awk -v m="$MOUNTPOINT" '$2==m{found=1} END{exit !found}' /proc/mounts 2>/dev/null
+}
+
+# 本挂载点当前有几条挂载记录（正常应为 0 或 1）
+mount_count() {
+	awk -v m="$MOUNTPOINT" '$2==m{c++} END{print c+0}' /proc/mounts 2>/dev/null
+}
+
+# 精确清理本挂载点的 rclone mount 进程。
+# 不用 pgrep -f：它是整行正则匹配，会把命令行里含 "rclone mount /mnt/..." 字符串的
+# 其它进程（例如调试用的 bash -c '...' 或本脚本的调用者）一并匹配到并 kill -9。
+# 这里逐字段解析 /proc/<pid>/cmdline：argv[0] 的 basename 必须是 rclone、argv[1] 必须是
+# mount，且整条 cmdline 含本挂载点，才认为是目标进程。
+kill_mount_procs() {
+	for d in /proc/[0-9]*; do
+		[ -r "$d/cmdline" ] || continue
+		p=${d#/proc/}
+		[ "$p" = "$$" ] && continue
+		set -- $(tr '\0' '\n' < "$d/cmdline" 2>/dev/null | head -2)
+		[ "$(basename "${1:-}")" = "rclone" ] || continue
+		[ "${2:-}" = "mount" ] || continue
+		tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -qF -- "$MOUNTPOINT" || continue
+		kill -9 "$p" 2>/dev/null && log "已清理残留 rclone mount 进程 PID $p"
+	done
 }
 
 # 探测根路径。不能用 /dav/：WebDAV 路径对 GET/HEAD 回 401/405，会误判服务不可用
@@ -167,6 +193,17 @@ build_flags() {
 do_start() {
 	load_conf
 
+	# 并发互斥：cron 看门狗(*/10) 与 boot() 后台启动可能在开机时同时进来，
+	# 两边都通过 is_mounted 检查（当时尚未挂载）→ 各起一个 rclone mount，
+	# 造成同一挂载点两条 fuse 记录、两个进程写同一 VFS 缓存目录。
+	# 用 flock 串行化，拿不到锁说明已有实例在挂载，直接退出。
+	LOCKFILE="/var/run/rclonemount.start.lock"
+	exec 9>"$LOCKFILE"
+	if ! flock -n 9; then
+		log "已有 start 在进行中，跳过本次（避免重复挂载）"
+		return 0
+	fi
+
 	# 清除「主动卸载」标记，让看门狗恢复工作
 	rm -f /var/run/rclonemount.stopped
 
@@ -187,19 +224,29 @@ do_start() {
 	http_ok "${ALIST_URL}/" || wait_alist
 
 	# 清理上一次的残留
+	# 注意：历史上曾因并发 start 造成同一挂载点挂了两层，单次 umount 只去掉最上面
+	# 一层，底下那层仍在，于是残留进程继续占着 VFS 缓存。这里循环卸干净。
 	if is_mounted; then
 		log "检测到已挂载，先卸载"
-		umount -l "$MOUNTPOINT" 2>/dev/null
-		sleep 2
+		n=0
+		while is_mounted && [ "$n" -lt 5 ]; do
+			umount -l "$MOUNTPOINT" 2>/dev/null || break
+			n=$((n + 1))
+			sleep 1
+		done
 	fi
-	for p in $(pgrep -f "rclone mount ${REMOTE}"); do
-		kill -9 "$p" 2>/dev/null
-	done
+	# 按 cmdline 精确匹配本挂载点的 rclone 进程（不用 pidof：多实例时 pidof 只返回一个）
+	kill_mount_procs
 	sleep 1
 
 	build_flags
 
-	rclone mount "$REMOTE" "$MOUNTPOINT" \
+	# 注意：这里不能用 rclone 自己的 --daemon。
+	# --daemon 会 fork 出子进程，父子两个进程都要绑定 --rc 端口，
+	# 结果是 "Failed to start remote control: bind: address already in use"
+	# 并让挂载直接起不来。所以改成 setsid 自行后台化，rclone 留在前台单进程，
+	# rc 端口只被它自己占用。
+	setsid rclone mount "$REMOTE" "$MOUNTPOINT" \
 		--config "$RCLONE_CFG" \
 		--umask 0022 \
 		--vfs-cache-mode full \
@@ -215,6 +262,9 @@ do_start() {
 		--dir-cache-time "$DIR_CACHE" \
 		--attr-timeout "$ATTR_TIMEOUT" \
 		--poll-interval 0 \
+		--rc \
+		--rc-addr "$RC_ADDR" \
+		--rc-no-auth \
 		--transfers "$TRANSFERS" \
 		--checkers "$CHECKERS" \
 		--tpslimit "$TPSLIMIT" \
@@ -227,10 +277,15 @@ do_start() {
 		--log-level "$LOG_LEVEL" \
 		--log-file "$LOGFILE" \
 		$FLAGS \
-		--daemon
+		>/dev/null 2>&1 </dev/null &
 
 	sleep 3
 	if is_mounted; then
+		# 校验：正常只应有一条挂载记录。多于此数说明残留没清干净，要告警而不是当成成功
+		mcount=$(awk -v m="$MOUNTPOINT" '$2==m{c++} END{print c+0}' /proc/mounts 2>/dev/null)
+		if [ "${mcount:-0}" -gt 1 ]; then
+			log "警告：$MOUNTPOINT 存在 $mcount 条挂载记录，疑似残留"
+		fi
 		log "挂载成功：$REMOTE -> $MOUNTPOINT"
 		MOUNT_PID=$(pgrep -f "rclone mount ${REMOTE}" | head -1)
 		[ -n "$MOUNT_PID" ] && echo "$MOUNT_PID" > "$PIDFILE"
@@ -249,13 +304,16 @@ do_start() {
 
 do_stop() {
 	load_conf
+	# 与 do_start 同样循环卸干净，避免多层挂载只掉一层
 	if is_mounted; then
-		umount -l "$MOUNTPOINT" 2>/dev/null
-		sleep 2
+		n=0
+		while is_mounted && [ "$n" -lt 5 ]; do
+			umount -l "$MOUNTPOINT" 2>/dev/null || break
+			n=$((n + 1))
+			sleep 1
+		done
 	fi
-	for p in $(pgrep -f "rclone mount ${REMOTE}"); do
-		kill -9 "$p" 2>/dev/null
-	done
+	kill_mount_procs
 	rm -f "$PIDFILE"
 	# 打上标记，避免看门狗把「主动卸载」又当成崩溃给挂回去
 	touch /var/run/rclonemount.stopped
@@ -263,18 +321,94 @@ do_stop() {
 }
 
 do_refresh() {
+	load_conf
+
 	local pid
 	pid=$(cat "$PIDFILE" 2>/dev/null | tr -d '\n')
 	if [ -z "$pid" ]; then
-		load_conf
 		pid=$(pgrep -f "rclone mount ${REMOTE}" | head -1)
 	fi
-	if [ -n "$pid" ] && kill -HUP "$pid" 2>/dev/null; then
-		log "已刷新目录缓存 (PID $pid)"
-	else
+	if [ -z "$pid" ]; then
 		echo "未找到挂载进程，请先启动"
 		return 1
 	fi
+
+	# 首选 rclone rc 的 vfs/refresh：它会真正重新拉取目录，新增和删除都能同步。
+	# 不能用 kill -HUP 代替 —— HUP 走 Dir.ForgetAll()，遇到带 virtual entry 的
+	# 目录会跳过清空，而且完全不碰内核 FUSE 缓存，实际表现为「点了刷新没反应」。
+	if refresh_via_rc; then
+		log "已刷新目录缓存 (rc, PID $pid)"
+		echo "已刷新目录缓存"
+		return 0
+	fi
+
+	# 回退：老挂载没有 --rc 时退回 SIGHUP（只能清 rclone 内存 dircache，
+	# 覆盖不到 virtual entry 和内核缓存，属于尽力而为）
+	if kill -HUP "$pid" 2>/dev/null; then
+		log "已刷新目录缓存 (SIGHUP 回退, PID $pid)"
+		echo "已刷新目录缓存（SIGHUP 回退：未启用 rc，可能无法清掉新增/删除的条目，建议重新挂载）"
+		return 0
+	fi
+
+	echo "刷新失败：rc 不可用且无法向 PID $pid 发送 SIGHUP"
+	return 1
+}
+
+# 通过 rclone rc 强制重读目录。成功返回 0。
+#
+# 不用 recursive=true：那会把整个网盘目录树全量重扫一遍，网盘大时会卡住好几分钟
+# 甚至超时（实测卡死 >60s）。这里改成逐个刷新「根 + 一级 + 二级目录」：
+#   根目录   —— 顶层变动可见（NAS / 夸克云盘 / 本机储存）
+#   一级目录 —— 夸克云盘 下直接新增的条目
+#   二级目录 —— 夸克云盘/剧集、夸克云盘/电影 这类真正放片子的一层，
+#               追剧场景下新集就出现在这一层，只刷到一级会漏
+# 每个目录单独一次 rc，单个失败不影响其它。
+refresh_via_rc() {
+	local dirs dir out ok=0 fail=0
+
+	# 先探测 rc 是否在跑，没开 rc 的老挂载直接回退到 SIGHUP
+	rclone rc vfs/list --rc-addr "$RC_ADDR" --rc-no-auth \
+		--timeout 10s --contimeout 3s >/dev/null 2>&1 || return 1
+
+	# 收集要刷新的目录：一级 + 二级（相对挂载点的路径）
+	dirs=""
+	for d in "$MOUNTPOINT"/*; do
+		[ -d "$d" ] || continue
+		dirs="$dirs $(basename "$d")"
+		for e in "$d"/*; do
+			[ -d "$e" ] || continue
+			dirs="$dirs $(basename "$d")/$(basename "$e")"
+		done
+	done
+
+	# 先刷根目录（空 dir 表示根）
+	out=$(rclone rc vfs/refresh \
+		--rc-addr "$RC_ADDR" --rc-no-auth \
+		--timeout 60s --contimeout 5s 2>&1)
+	case "$out" in
+		*'"error"'*) echo "rc 刷新根目录失败：$out" >&2; fail=$((fail + 1)) ;;
+		*OK*)        ok=$((ok + 1)) ;;
+		*)           echo "rc 刷新根目录返回异常：$out" >&2; fail=$((fail + 1)) ;;
+	esac
+
+	# 再逐个刷一级目录
+	for dir in $dirs; do
+		out=$(rclone rc vfs/refresh dir="$dir" \
+			--rc-addr "$RC_ADDR" --rc-no-auth \
+			--timeout 60s --contimeout 5s 2>&1)
+		case "$out" in
+			*'"error"'*) fail=$((fail + 1)) ;;
+			*OK*)        ok=$((ok + 1)) ;;
+			*)           fail=$((fail + 1)) ;;
+		esac
+	done
+
+	if [ "$ok" -gt 0 ]; then
+		[ "$fail" -gt 0 ] && echo "已刷新 $ok 个目录，$fail 个失败（详见系统日志）" >&2
+		return 0
+	fi
+	echo "rc 刷新全部失败（$fail 个）" >&2
+	return 1
 }
 
 do_status() {

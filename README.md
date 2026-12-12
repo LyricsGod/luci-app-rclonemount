@@ -19,7 +19,7 @@ OpenWrt / iStoreOS 上的 LuCI 网盘挂载管理界面。
 
 | 按钮 | 作用 |
 |---|---|
-| 立即刷新 | 发 SIGHUP 清目录缓存，几秒完成，不中断播放。网盘新增了片子 Jellyfin 扫不到时用 |
+| 立即刷新 | 通过 rclone rc 的 `vfs/refresh` 重新读目录，几秒完成，不中断播放。网盘新增了片子 Jellyfin 扫不到时用 |
 | 重新挂载 | 重新挂载让配置生效，完成后自动重启 Jellyfin 容器 |
 | 重启容器 | 修复容器内 `Transport endpoint is not connected` |
 | 卸载 | 只卸载不删数据 |
@@ -29,11 +29,28 @@ OpenWrt / iStoreOS 上的 LuCI 网盘挂载管理界面。
 每 10 分钟检查一次，挂载掉了自动挂回去。主动执行 `rclonemount stop` 或界面点「卸载」
 会留下标记，不会被自动挂回 —— 只有崩溃、重启后没挂上这类情况才自愈。
 
+**关于「刷新目录缓存」为什么走 rc 而不是 SIGHUP**
+
+早期版本靠 `kill -HUP` 让 rclone 清缓存，实际经常点了没反应。原因是 rclone 收到 SIGHUP
+走的是 `Dir.ForgetAll()`，它有两个硬限制：
+
+1. 目录里存在 virtual entry（曾通过挂载点建过目录、上传过文件）时，`ForgetAll` 会**跳过**
+   清空该目录的 `items`，缓存根本清不掉；
+2. SIGHUP 只清 rclone 进程内的目录缓存，**完全不碰内核 FUSE 缓存**，配了较大的
+   `--attr-timeout` 时内核还会继续返回旧结果。
+
+因此现在改为：挂载时加 `--rc`，刷新时调用 `vfs/refresh` 强制重读，逐个刷新
+「根 + 一级 + 二级目录」。不使用 `recursive=true` —— 那会全盘重扫，网盘大时能卡住数分钟。
+rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
+
+> 注意：`--rc` 与 rclone 自带的 `--daemon` 不能同时用（父子进程会抢同一个 rc 端口，
+> 直接 `bind: address already in use` 起不来），所以挂载改用 `setsid` 自行后台化。
+
 **配置页**（状态 → 网盘挂载 → 配置）
 
 | 分组 | 可改项 |
 |---|---|
-| 基础设置 | 启用、Remote 名称、**挂载点路径**、缓存目录、日志文件、rclone 配置文件、OpenList 根地址 |
+| 基础设置 | 启用、Remote 名称、**挂载点路径**、缓存目录、日志文件、rclone 配置文件、OpenList 根地址、**rclone 控制端口** |
 | WebDAV 设置 | 是否自动同步、**WebDAV 地址**、后端类型、用户名、密码 |
 | 缓存与读取 | 缓存上限、最小保留空间、有效期、预读、缓冲区、分块大小与上限、目录缓存、属性缓存 |
 | 并发与重试 | 并发传输/检查数、每秒请求上限与突发、超时、重试次数与间隔、底层重试、日志级别 |
@@ -58,10 +75,10 @@ OpenWrt / iStoreOS 上的 LuCI 网盘挂载管理界面。
 
 ```sh
 # opkg 体系
-opkg install luci-app-rclonemount_1.1.0-1_all.ipk
+opkg install luci-app-rclonemount_1.1.1-1_all.ipk
 
 # APK 体系
-apk add --allow-untrusted luci-app-rclonemount-1.1.0-r0.apk
+apk add --allow-untrusted luci-app-rclonemount-1.1.1-r0.apk
 ```
 
 ### 方式一：免编译（推荐先试这个）
@@ -122,7 +139,7 @@ luci-app-rclonemount/
 rclonemount start      # 挂载（会先同步 WebDAV 配置、等 OpenList 就绪）
 rclonemount stop       # 卸载
 rclonemount restart    # 重新挂载
-rclonemount refresh    # 刷新目录缓存（SIGHUP）
+rclonemount refresh    # 刷新目录缓存（走 rclone rc，失败回退 SIGHUP）
 rclonemount status     # 看状态
 rclonemount sync       # 只把 WebDAV 配置同步到 rclone.conf
 

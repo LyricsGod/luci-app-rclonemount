@@ -2,6 +2,20 @@
 
 <h2><%:Rclone 网盘挂载%></h2>
 
+<% if flash and flash ~= "" then %>
+<div class="cbi-section" style="margin-bottom:1em">
+	<div class="alert-message <% if flash_kind == "error" then %>warning<% else %>success<% end %>"
+	     style="padding:8px 12px;border-radius:4px;
+	            <% if flash_kind == "error" then %>
+	            background:#fdf0f0;border:1px solid #d9534f;color:#a94442
+	            <% else %>
+	            background:#eef7ee;border:1px solid #5cb85c;color:#3c763d
+	            <% end %>">
+		<%=flash%>
+	</div>
+</div>
+<% end %>
+
 <div class="cbi-map">
 
 	<fieldset class="cbi-section">
