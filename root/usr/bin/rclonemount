@@ -629,6 +629,19 @@ do_refresh() {
 			local rc=$?
 			log "按保存路径刷新: ok=$REFRESH_OK fail=$REFRESH_FAIL (PID $pid)"
 			if [ "$rc" != "0" ]; then
+				# 没有任何保存路径时（典型场景：cron 在用户还没配置就跑了），
+				# 自动回退到按层级刷新，保证定时任务不会空跑。
+				if ! list_saved_paths | grep -q .; then
+					log "无保存路径，回退到按层级刷新 depth=3"
+					refresh_by_depth 3
+					rc=$?
+					if [ "$rc" != "0" ]; then
+						echo "刷新失败：所有目录都没刷成功"
+						return 1
+					fi
+					echo "已按 3 层刷新（未配置常用路径，使用默认）：成功 $REFRESH_OK 个目录"
+					return 0
+				fi
 				echo "刷新失败：没有路径刷新成功，请检查保存的路径是否存在"
 				return 1
 			fi
@@ -661,7 +674,19 @@ do_refresh() {
 			;;
 
 		*)
-			# 兼容旧调用：不带参数等同于按层级刷新（默认 2 层）
+			# 兼容旧调用（cron 里老的 "rclonemount refresh"）：
+			# 配置了常用路径就按保存路径刷，覆盖到剧集所在的深层目录；
+			# 没配置才退回到按层级刷新 depth=2。
+			if list_saved_paths | grep -q .; then
+				refresh_saved
+				local rc=$?
+				log "旧调用转按保存路径刷新: ok=$REFRESH_OK fail=$REFRESH_FAIL (PID $pid)"
+				if [ "$rc" = "0" ]; then
+					echo "已刷新：成功 $REFRESH_OK 个目录"
+					return 0
+				fi
+				log "按保存路径刷新失败，回退到 depth=2"
+			fi
 			refresh_by_depth 2
 			local rc=$?
 			log "全量刷新 depth=2: ok=$REFRESH_OK fail=$REFRESH_FAIL (PID $pid)"

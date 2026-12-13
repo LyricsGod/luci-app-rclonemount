@@ -101,6 +101,13 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 > 「按层级刷新时跳过的顶层目录」里排除它，需要时可在配置页调整。
 > 按路径刷新不受此限制。
 
+**定时任务也走保存路径**
+
+默认 cron 每天 4:00 执行 `refresh-saved`，会按你保存的路径刷新，覆盖剧集所在的深层目录。
+如果还没配置任何常用路径，会自动回退到按层级刷新 depth=3，不会空跑。
+老版本升级上来时 cron 里仍是旧的 `refresh`，脚本也做了兼容：发现已配置常用路径就
+自动转去刷保存路径，所以不用手动改 crontab。
+
 > 为什么不干脆默认全盘递归：实测 800 个三级目录逐个刷要 158 秒，
 > 而「逐个二级目录递归刷」超过 5 分钟仍未完成，对路由器负载和 OpenList 的
 > 请求量都不划算。按路径指定是最快最准的做法。
@@ -134,10 +141,10 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 
 ```sh
 # opkg 体系
-opkg install luci-app-rclonemount_1.2.0-1_all.ipk
+opkg install luci-app-rclonemount_1.2.1-1_all.ipk
 
 # APK 体系
-apk add --allow-untrusted luci-app-rclonemount-1.2.0-r0.apk
+apk add --allow-untrusted luci-app-rclonemount-1.2.1-r0.apk
 ```
 
 ### 方式一：免编译（推荐先试这个）

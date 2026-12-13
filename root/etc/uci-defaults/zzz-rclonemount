@@ -11,9 +11,9 @@ LOG=$(uci -q get rclonemount.main.logfile 2>/dev/null)
 [ -z "$LOG" ] && LOG="/mnt/nvme0n1p5/Logs/rclone-alist.log"
 
 touch /etc/crontabs/root
-if ! grep -q 'rclonemount refresh' /etc/crontabs/root 2>/dev/null; then
+if ! grep -q 'rclonemount refresh-saved' /etc/crontabs/root 2>/dev/null; then
 	cat >> /etc/crontabs/root <<EOF
-0 4 * * * /usr/bin/rclonemount refresh
+0 4 * * * /usr/bin/rclonemount refresh-saved
 10 4 * * * cp $LOG $LOG.1 2>/dev/null; > $LOG 2>/dev/null
 EOF
 fi
