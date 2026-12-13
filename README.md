@@ -101,12 +101,21 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 > 「按层级刷新时跳过的顶层目录」里排除它，需要时可在配置页调整。
 > 按路径刷新不受此限制。
 
-**定时任务也走保存路径**
+**定时刷新（默认关闭，可自定义）**
 
-默认 cron 每天 4:00 执行 `refresh-saved`，会按你保存的路径刷新，覆盖剧集所在的深层目录。
-如果还没配置任何常用路径，会自动回退到按层级刷新 depth=3，不会空跑。
-老版本升级上来时 cron 里仍是旧的 `refresh`，脚本也做了兼容：发现已配置常用路径就
-自动转去刷保存路径，所以不用手动改 crontab。
+到「配置 → 定时刷新」里开启并设置，保存后立即写入 crontab，无需手动改 crontab：
+
+| 周期 | 可设置 |
+|---|---|
+| 每天 | 小时、分钟 |
+| 每周 | 星期几、小时、分钟 |
+| 每隔 N 小时 | 间隔 1~24 小时、分钟 |
+| 自定义 cron | 标准 5 段表达式，如 `30 4 * * 1,3,5` |
+
+关闭开关后对应 crontab 行会被移除，不影响日志轮转和看门狗等其它定时任务。
+如果开启时还没配置常用路径，会自动回退到按层级刷新 depth=3，不会空跑。
+
+命令行也可手动同步：`/usr/bin/rclonemount cron-sync`。
 
 > 为什么不干脆默认全盘递归：实测 800 个三级目录逐个刷要 158 秒，
 > 而「逐个二级目录递归刷」超过 5 分钟仍未完成，对路由器负载和 OpenList 的
@@ -141,10 +150,10 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 
 ```sh
 # opkg 体系
-opkg install luci-app-rclonemount_1.2.2-1_all.ipk
+opkg install luci-app-rclonemount_1.3.0-1_all.ipk
 
 # APK 体系
-apk add --allow-untrusted luci-app-rclonemount-1.2.2-r0.apk
+apk add --allow-untrusted luci-app-rclonemount-1.3.0-r0.apk
 ```
 
 ### 方式一：免编译（推荐先试这个）
