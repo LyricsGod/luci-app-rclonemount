@@ -1,3 +1,4 @@
+
 config rclonemount 'main'
 	option enabled '1'
 	option remote 'alist:'
@@ -10,52 +11,59 @@ config rclonemount 'main'
 	option depth_skip '本机储存'
 
 config webdav 'webdav'
-	option sync '1'
 	option url 'http://127.0.0.1:5244/dav'
 	option vendor 'other'
 	option user 'liuyu'
-	option pass ''
+	option pass 'liuyu420924'
 
 config cache 'cache'
-	option max_size '20G'
+	option max_size '40G'
 	option min_free '5G'
 	option max_age '72h'
-	option read_ahead '128M'
+	option read_ahead '256'
 	option buffer_size '32M'
 	option chunk_size '32M'
 	option chunk_limit '128M'
 	option dir_cache_time '72h'
 	option attr_timeout '1h'
-	option poll_interval '1m'
+	option poll_interval '5m'
 
 config network 'network'
 	option transfers '4'
 	option checkers '8'
-	option tpslimit '8'
-	option tpslimit_burst '16'
+	option tpslimit '5'
+	option tpslimit_burst '10'
 	option timeout '5m'
 	option retries '3'
 	option retries_sleep '3s'
 	option low_level_retries '10'
-	option log_level 'INFO'
+	option log_level 'NOTICE'
 
 config mountopts 'mountopts'
-	option read_only '1'
-	option allow_other '1'
-	option allow_non_empty '1'
-	option use_mmap '1'
-	option no_referer '1'
+	option read_only '0'
 
 config jellyfin 'jellyfin'
-	option enabled '1'
 	option container 'jellyfin'
-	option restart_after_mount '1'
 
-# 常用刷新路径：在 LuCI「配置 → 常用刷新路径」里增删。
-# 状态页会列出这些条目，勾选后一键刷新，不用每次手输。
-# depth=0 表示递归刷新整个子树；1~6 表示只刷到该层，不递归（更快）。
-#
-# config refresh_path
-# 	option path '夸克云盘/动漫'
-# 	option depth '0'
-# 	option enabled '1'
+config refresh_path
+	option path '夸克云盘/动漫'
+	option depth '0'
+	option enabled '1'
+
+config refresh_path
+	option path '夸克云盘/剧集'
+	option depth '0'
+	option enabled '1'
+
+config refresh_path
+	option path '夸克云盘/电影'
+	option depth '0'
+	option enabled '1'
+
+config cron 'cron'
+	option enabled '0'
+	option period 'daily'
+	option hour '4'
+	option minute '30'
+	option weekday '1'
+
