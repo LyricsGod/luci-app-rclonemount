@@ -237,4 +237,66 @@ o.default = "1"
 o.rmempty = false
 o.description = translate("关掉后这条仍保留在列表里，但不参与「全部刷新」")
 
+-- ============================ 定时刷新 ============================
+s = m:section(NamedSection, "cron", "cron", translate("定时刷新"),
+	translate("默认关闭。开启后按指定周期自动刷新「常用刷新路径」，保存后立即写入 crontab。"))
+s.addremove = false
+s.anonymous = false
+
+o = s:option(Flag, "enabled", translate("启用定时刷新"))
+o.default = "0"
+-- 不能设 rmempty=false：那样取消勾选时提交空值，LuCI 会保留旧值 1，
+-- 导致界面关不掉。默认 rmempty=true 才能让未勾选正确写入 0。
+o.rmempty = true
+
+o = s:option(ListValue, "period", translate("周期"))
+o:value("daily",  translate("每天"))
+o:value("weekly", translate("每周"))
+o:value("interval", translate("每隔 N 小时"))
+o:value("custom", translate("自定义 cron 表达式"))
+o.default = "daily"
+
+o = s:option(Value, "hour", translate("小时"))
+o.datatype = "range(0,23)"
+o.default = "4"
+o:depends("period", "daily")
+o:depends("period", "weekly")
+
+o = s:option(Value, "minute", translate("分钟"))
+o.datatype = "range(0,59)"
+o.default = "0"
+o:depends("period", "daily")
+o:depends("period", "weekly")
+o:depends("period", "interval")
+
+o = s:option(ListValue, "weekday", translate("星期几"))
+o:value("0", translate("周日"))
+o:value("1", translate("周一"))
+o:value("2", translate("周二"))
+o:value("3", translate("周三"))
+o:value("4", translate("周四"))
+o:value("5", translate("周五"))
+o:value("6", translate("周六"))
+o.default = "1"
+o:depends("period", "weekly")
+
+o = s:option(Value, "every", translate("每隔几小时"))
+o.datatype = "range(1,24)"
+o.default = "6"
+o:depends("period", "interval")
+
+o = s:option(Value, "expr", translate("cron 表达式"))
+o.default = "30 4 * * 1,3,5"
+o.description = translate("标准 5 段 cron：分 时 日 月 周。例：30 4 * * 1,3,5 表示每周一三五 4:30")
+o:depends("period", "custom")
+
+-- 保存后立即把配置写入 crontab。
+-- 同时挂在 on_save 和 on_after_commit：前者覆盖「保存」按钮，
+-- 后者覆盖「保存并应用」。两份钩子都幂等，重复执行一次没有副作用。
+local function apply_cron()
+	luci.util.exec("/usr/bin/rclonemount cron-sync >/dev/null 2>&1 </dev/null")
+end
+m.on_after_save = apply_cron
+m.on_after_commit = apply_cron
+
 return m
