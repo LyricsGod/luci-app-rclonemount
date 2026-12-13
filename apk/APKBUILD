@@ -10,7 +10,7 @@
 # 产物：apk/packages/noarch/luci-app-rclonemount-<ver>-r<rel>.apk
 
 pkgname="luci-app-rclonemount"
-pkgver="1.2.1"
+pkgver="1.2.2"
 pkgrel="0"
 pkgdesc="LuCI app to manage rclone network disk mount (Alist/OpenList WebDAV + Jellyfin)"
 url="https://github.com/LyricsGod/luci-app-rclonemount"
