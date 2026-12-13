@@ -50,3 +50,12 @@ config jellyfin 'jellyfin'
 	option enabled '1'
 	option container 'jellyfin'
 	option restart_after_mount '1'
+
+# 常用刷新路径：在 LuCI「配置 → 常用刷新路径」里增删。
+# 状态页会列出这些条目，勾选后一键刷新，不用每次手输。
+# depth=0 表示递归刷新整个子树；1~6 表示只刷到该层，不递归（更快）。
+#
+# config refresh_path
+# 	option path '夸克云盘/动漫'
+# 	option depth '0'
+# 	option enabled '1'

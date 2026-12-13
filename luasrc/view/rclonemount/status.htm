@@ -207,22 +207,72 @@
 			<div class="cbi-value">
 				<label class="cbi-value-title"><%:按路径刷新%></label>
 				<div class="cbi-value-field">
-					<form method="post" action="<%=url('admin/status/rclonemount/refresh_path')%>">
+					<% if saved_paths and #saved_paths > 0 then %>
+					<form method="post" action="<%=url('admin/status/rclonemount/refresh_saved')%>">
 						<input type="hidden" name="token" value="<%=token or ''%>"/>
-						<textarea name="paths" rows="4" style="width:42em;font-family:monospace"
-						          placeholder="夸克云盘/动漫&#10;夸克云盘/剧集&#10;夸克云盘/电影"></textarea>
-						<br/>
-						<input type="submit" class="cbi-button cbi-button-apply" value="<%:按路径刷新%>"/>
+						<table class="cbi-section-table" style="width:auto;min-width:36em">
+							<tr class="cbi-section-table-titles">
+								<th style="width:3em">
+									<input type="checkbox" id="rp_all"
+									       onclick="var c=document.querySelectorAll('.rp_chk');for(var i=0;i<c.length;i++)c[i].checked=this.checked"
+									       title="<%:全选%>"/>
+								</th>
+								<th><%:路径%></th>
+								<th style="width:7em"><%:层级%></th>
+							</tr>
+							<% for _, p in ipairs(saved_paths) do %>
+							<tr class="cbi-section-table-row">
+								<td>
+									<input type="checkbox" class="rp_chk" name="sel"
+									       value="<%=p.idx%>" checked/>
+								</td>
+								<td style="font-family:monospace">
+									<%=p.path%>
+									<% if not p.enabled then %>
+										<span class="cbi-value-description">(<%:已停用%>)</span>
+									<% end %>
+								</td>
+								<td>
+									<% if p.depth and p.depth > 0 then %>
+										<%=p.depth%> <%:层%>
+									<% else %>
+										<%:递归%>
+									<% end %>
+								</td>
+							</tr>
+							<% end %>
+						</table>
+						<input type="submit" class="cbi-button cbi-button-apply" value="<%:刷新勾选的路径%>"/>
 					</form>
 					<div class="cbi-value-description">
-						<%:一行一个路径，递归刷新该目录及其全部子目录，覆盖所有层级。也支持逗号或分号分隔。%>
+						<%:勾选后点按钮，递归刷新所选目录及其全部子目录，覆盖所有层级。%>
 						<br/>
-						<%:路径相对挂载点，例如%> <code>夸克云盘/动漫</code>。
-						<%:若写成%> <code>夸克云盘/动漫:3</code>
-						<%:，则改为按该路径下的 3 层刷新（不递归，更快）。%>
-						<br/>
-						<%:实测：单个剧集目录约 2 秒，整个%> <code>夸克云盘/动漫</code> <%:约 14 秒。%>
+						<%:路径在「配置 → 常用刷新路径」里增删修改。实测单个剧集目录约 2 秒，%>
+						<code>夸克云盘/动漫</code> <%:约 14 秒。%>
 					</div>
+					<% else %>
+					<div class="cbi-value-description">
+						<%:还没有保存任何刷新路径。请到%>
+						<a href="<%=url('admin/status/rclonemount/config')%>"><%:配置页%></a>
+						<%:在「常用刷新路径」里添加，之后这里会显示勾选列表。%>
+					</div>
+					<% end %>
+
+					<details style="margin-top:0.8em">
+						<summary style="cursor:pointer"><%:临时刷新其它路径（不保存）%></summary>
+						<form method="post" action="<%=url('admin/status/rclonemount/refresh_path')%>"
+						      style="margin-top:0.5em">
+							<input type="hidden" name="token" value="<%=token or ''%>"/>
+							<textarea name="paths" rows="3" style="width:42em;font-family:monospace"
+							          placeholder="夸克云盘/动漫&#10;夸克云盘/动漫:3"></textarea>
+							<br/>
+							<input type="submit" class="cbi-button cbi-button-action" value="<%:刷新这些路径%>"/>
+						</form>
+						<div class="cbi-value-description">
+							<%:一行一个，递归刷新。也支持逗号分隔，或写成%>
+							<code>夸克云盘/动漫:3</code> <%:按 3 层刷新（不递归，更快）。%>
+						</div>
+					</details>
 				</div>
 			</div>
 

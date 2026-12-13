@@ -28,6 +28,22 @@ cfg() {
 	if [ -n "$v" ]; then echo "$v"; else echo "$3"; fi
 }
 
+# 列出 uci 里保存的常用刷新路径，每行输出「路径<TAB>层级」。
+# 只输出 enabled=1 的条目；层级 0 或缺省表示递归刷新整个子树。
+list_saved_paths() {
+	local sec path depth en
+	for sec in $(uci -q show "${UCI_ROOT}" 2>/dev/null \
+			| sed -n "s/^${UCI_ROOT}\.\([^.]*\)=refresh_path$/\1/p"); do
+		en=$(uci -q get "${UCI_ROOT}.${sec}.enabled" 2>/dev/null)
+		[ "$en" = "0" ] && continue
+		path=$(uci -q get "${UCI_ROOT}.${sec}.path" 2>/dev/null)
+		[ -n "$path" ] || continue
+		depth=$(uci -q get "${UCI_ROOT}.${sec}.depth" 2>/dev/null)
+		case "$depth" in ''|*[!0-9]*) depth=0 ;; esac
+		printf '%s\t%s\n' "$path" "$depth"
+	done
+}
+
 load_conf() {
 	# --- 基础 ---
 	ENABLED=$(cfg main enabled 1)
@@ -496,6 +512,57 @@ refresh_by_paths() {
 	[ "$ok" -gt 0 ]
 }
 
+# 按 uci 里保存的常用路径刷新。可选参数是逗号分隔的序号，只刷其中几条；
+# 不传则刷全部启用的条目。
+refresh_saved() {
+	local only="$1" idx=0 ok=0 fail=0 path depth line tmp
+
+	tmp=$(mktemp -t rcsaved.XXXXXX) || return 1
+	list_saved_paths > "$tmp"
+
+	if [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		echo "还没有保存任何刷新路径，请先到「配置」页添加"
+		return 1
+	fi
+
+	while IFS="$(printf '\t')" read -r path depth; do
+		idx=$((idx + 1))
+		[ -n "$path" ] || continue
+
+		# 指定了序号就只刷选中的
+		if [ -n "$only" ]; then
+			case ",$only," in
+				*",$idx,"*) ;;
+				*) continue ;;
+			esac
+		fi
+
+		path=$(normalize_path "$path")
+		[ -n "$path" ] || continue
+
+		if [ -n "$depth" ] && [ "$depth" != "0" ]; then
+			# 指定了层级：刷该路径 + 其下到 depth 层，不递归
+			if rc_refresh "$path" 0 2>/dev/null; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+			local sub dir
+			sub=$(mktemp -t rcsub.XXXXXX) || continue
+			list_dirs_to_depth "$MOUNTPOINT/$path" "$path" 1 "$depth" > "$sub"
+			while IFS= read -r dir; do
+				[ -n "$dir" ] || continue
+				if rc_refresh "$dir" 0 2>/dev/null; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+			done < "$sub"
+			rm -f "$sub"
+		else
+			if rc_refresh "$path" 1; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+		fi
+	done < "$tmp"
+	rm -f "$tmp"
+
+	REFRESH_OK=$ok
+	REFRESH_FAIL=$fail
+	[ "$ok" -gt 0 ]
+}
+
 do_refresh() {
 	load_conf
 
@@ -557,6 +624,22 @@ do_refresh() {
 			return 0
 			;;
 
+		saved)
+			refresh_saved "$arg"
+			local rc=$?
+			log "按保存路径刷新: ok=$REFRESH_OK fail=$REFRESH_FAIL (PID $pid)"
+			if [ "$rc" != "0" ]; then
+				echo "刷新失败：没有路径刷新成功，请检查保存的路径是否存在"
+				return 1
+			fi
+			if [ "$REFRESH_FAIL" -gt 0 ]; then
+				echo "已刷新：成功 $REFRESH_OK 个，失败 $REFRESH_FAIL 个"
+			else
+				echo "已刷新：成功 $REFRESH_OK 个目录"
+			fi
+			return 0
+			;;
+
 		path)
 			if [ -z "$arg" ]; then
 				echo "请至少填一个路径"
@@ -612,6 +695,7 @@ case "$1" in
 	refresh|reload) do_refresh "" "" ;;
 	refresh-depth|refresh_depth) do_refresh depth "$2" ;;
 	refresh-path|refresh_path)  do_refresh path  "$2" ;;
+	refresh-saved|refresh_saved) do_refresh saved "$2" ;;
 	status)    do_status ;;
 	sync)      load_conf; sync_webdav ;;
 	*)

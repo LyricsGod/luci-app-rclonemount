@@ -210,4 +210,31 @@ o = s:option(Flag, "restart_after_mount", translate("挂载后重启容器"))
 o.default = "1"
 o.description = translate("容器通常比本脚本更早启动，绑的是挂载前的旧实例。不重启的话容器内访问网盘会报 Transport endpoint is not connected")
 
+-- ============================ 刷新路径 ============================
+-- 可增删的路径列表，仿 DNS 转发那种形式：点「添加」加一条，点「删除」去掉。
+-- 状态页的「按路径刷新」会默认带上这里保存的路径，不用每次重填。
+s = m:section(TypedSection, "refresh_path", translate("常用刷新路径"),
+	translate("这里保存的路径会出现在「运行状态 → 按路径刷新」的列表里，勾选即可刷新，不用每次手输。"))
+s.anonymous = true
+s.addremove = true
+s.template = "cbi/tblsection"
+s.extedit = nil
+
+o = s:option(Value, "path", translate("路径"))
+o.rmempty = false
+o.width = "50%"
+o.placeholder = "夸克云盘/动漫"
+o.description = translate("相对挂载点，例如 夸克云盘/动漫。不要带挂载点前缀")
+
+o = s:option(Value, "depth", translate("层级"))
+o.datatype = "range(0,6)"
+o.default = "0"
+o.width = "6em"
+o.description = translate("0 = 递归刷新该目录下所有层级（推荐）；1~6 = 只刷到该层，不递归，更快")
+
+o = s:option(Flag, "enabled", translate("启用"))
+o.default = "1"
+o.rmempty = false
+o.description = translate("关掉后这条仍保留在列表里，但不参与「全部刷新」")
+
 return m

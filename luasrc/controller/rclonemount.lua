@@ -117,6 +117,8 @@ function index()
 		post("action_refresh_depth")).leaf = true
 	entry({"admin", "status", "rclonemount", "refresh_path"},
 		post("action_refresh_path")).leaf = true
+	entry({"admin", "status", "rclonemount", "refresh_saved"},
+		post("action_refresh_saved")).leaf = true
 	entry({"admin", "status", "rclonemount", "remount"},  post("action_remount")).leaf  = true
 	entry({"admin", "status", "rclonemount", "umount"},   post("action_umount")).leaf   = true
 	entry({"admin", "status", "rclonemount", "jellyfin"}, post("action_jellyfin")).leaf = true
@@ -184,6 +186,28 @@ local function flash_sweep()
 	p:close()
 end
 
+-- 读取 uci 里保存的常用刷新路径，供状态页渲染勾选列表。
+-- 返回 { {idx=序号, path=路径, depth=层级, enabled=布尔}, ... }
+local function get_saved_paths()
+	local out = {}
+	local c = require("luci.model.uci").cursor()
+	local i = 0
+	c:foreach("rclonemount", "refresh_path", function(sec)
+		local path = sec.path
+		if path and path ~= "" then
+			i = i + 1
+			local depth = tonumber(sec.depth) or 0
+			out[#out + 1] = {
+				idx = i,
+				path = path,
+				depth = depth,
+				enabled = (sec.enabled ~= "0")
+			}
+		end
+	end)
+	return out
+end
+
 function action_status()
 	flash_sweep()
 	local flash_msg, flash_kind = flash_take()
@@ -191,7 +215,8 @@ function action_status()
 		info  = collect(),
 		token = dsp.context.authtoken or "",
 		flash = flash_msg,
-		flash_kind = flash_kind
+		flash_kind = flash_kind,
+		saved_paths = get_saved_paths()
 	})
 end
 
@@ -226,6 +251,23 @@ local function run_and_flash(cmd, ok_default)
 		flash(out, "info")
 	end
 	back()
+end
+
+-- 按保存的路径刷新：表单里勾选的序号（sel 多值）传给脚本
+function action_refresh_saved()
+	local sels = http.formvalue("sel")
+	local list = {}
+
+	if type(sels) == "table" then
+		for _, v in ipairs(sels) do
+			if tostring(v):match("^%d+$") then list[#list + 1] = tostring(v) end
+		end
+	elseif sels and tostring(sels):match("^%d+$") then
+		list[1] = tostring(sels)
+	end
+
+	local arg = table.concat(list, ",")
+	run_and_flash(CTRL .. " refresh-saved" .. (arg ~= "" and (" '" .. arg .. "'") or ""))
 end
 
 -- 按层级刷新：刷新根目录 + 到第 N 层的所有目录

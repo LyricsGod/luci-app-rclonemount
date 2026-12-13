@@ -54,25 +54,27 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 | 按钮 | 覆盖范围 | 实测耗时 |
 |---|---|---|
 | **按层级刷新** | 根目录 + 到第 N 层的所有目录（不递归），默认 N=2 | 2 层 18 个目录约 2 秒；3 层 168 个约 34 秒 |
-| **按路径刷新** | 每行一个路径，递归刷新该目录及全部子目录 | 单个剧集目录约 2 秒，「夸克云盘/动漫」约 14 秒 |
+| **按路径刷新** | 勾选保存的路径，递归刷新该目录及全部子目录 | 单个剧集目录约 2 秒，「夸克云盘/动漫」约 14 秒 |
 
 网盘的实际结构通常是 `夸克云盘/动漫/FX战士久留美/xx.mkv` —— 剧集文件在**第三层**。
-按层级刷新默认只到 2 层，所以刷不到新集；这时用**按路径刷新**，填：
+按层级刷新默认只到 2 层，所以刷不到新集；这时用**按路径刷新**。
 
-```
-夸克云盘/动漫
-夸克云盘/剧集
-夸克云盘/电影
-```
+**常用刷新路径可保存**
 
-一行一个，也可以逗号或分号分隔。路径相对挂载点，带不带开头斜杠、
-带不带挂载点全路径都能识别。
+路径不必每次手输。到「配置 → 常用刷新路径」里添加，像 DNS 转发那样一条一条加：
 
-还可以写成「路径:层级」，对该路径按层级刷新而不递归（更快）：
+| 字段 | 说明 |
+|---|---|
+| 路径 | 相对挂载点，例如 `夸克云盘/动漫` |
+| 层级 | `0` = 递归刷新该目录下所有层级（推荐）；`1`~`6` = 只刷到该层，不递归，更快 |
+| 启用 | 关掉后这条仍保留，但不参与刷新 |
 
-```
-夸克云盘/动漫:1
-```
+保存后，状态页的「按路径刷新」会列出这些条目，每条带复选框：
+
+- 勾选若干条 → 点「刷新勾选的路径」，只刷选中的
+- 全选或不选 → 刷新全部启用的条目
+
+状态页还保留了「临时刷新其它路径（不保存）」折叠区，偶尔刷一次别的目录用。
 
 命令行等价写法：
 
@@ -80,7 +82,13 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 # 按层级，默认 2 层
 /usr/bin/rclonemount refresh-depth 2
 
-# 按路径递归（多路径用换行或逗号分隔）
+# 刷新所有已保存的路径
+/usr/bin/rclonemount refresh-saved
+
+# 只刷第 1、3 条保存的路径（按列表顺序）
+/usr/bin/rclonemount refresh-saved '1,3'
+
+# 临时刷指定路径，不保存
 /usr/bin/rclonemount refresh-path '夸克云盘/动漫,夸克云盘/剧集'
 
 # 兼容旧写法，等同于 refresh-depth 2
@@ -126,10 +134,10 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 
 ```sh
 # opkg 体系
-opkg install luci-app-rclonemount_1.1.4-1_all.ipk
+opkg install luci-app-rclonemount_1.2.0-1_all.ipk
 
 # APK 体系
-apk add --allow-untrusted luci-app-rclonemount-1.1.4-r0.apk
+apk add --allow-untrusted luci-app-rclonemount-1.2.0-r0.apk
 ```
 
 ### 方式一：免编译（推荐先试这个）
@@ -191,7 +199,9 @@ rclonemount start      # 挂载（会先同步 WebDAV 配置、等 OpenList 就�
 rclonemount stop       # 卸载
 rclonemount restart    # 重新挂载
 rclonemount refresh-depth 2              # 按层级刷新，默认 2 层
-rclonemount refresh-path 夸克云盘/动漫     # 按路径递归刷新（可多行/逗号分隔）
+rclonemount refresh-saved                # 刷新所有已保存的常用路径
+rclonemount refresh-saved 1,3            # 只刷第 1、3 条
+rclonemount refresh-path 夸克云盘/动漫     # 临时刷指定路径（不保存）
 rclonemount status     # 看状态
 rclonemount sync       # 只把 WebDAV 配置同步到 rclone.conf
 
