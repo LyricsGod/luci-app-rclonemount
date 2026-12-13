@@ -68,6 +68,14 @@ load_conf() {
 	# 极慢且刷大量报错，默认排除。
 	DEPTH_SKIP=$(cfg main depth_skip "本机储存")
 
+	# rclone 在 iStoreOS 上会报 "Couldn't find configuration directory nor home
+	# directory: exec: getent: executable file not found in $PATH" —— 这个固件没有
+	# getent，rclone 找不到 HOME 就退回当前目录。虽然不影响 rc 调用，但会往
+	# stderr 刷三行 ERROR，既污染界面提示，也会让输出解析误判失败。
+	# 显式给 --config 和 HOME 就能彻底消掉。
+	export HOME="${HOME:-/root}"
+	RC_COMMON="--config $RCLONE_CFG"
+
 	# --- 并发与重试 ---
 	TRANSFERS=$(cfg network transfers "4")
 	CHECKERS=$(cfg network checkers "8")
@@ -371,23 +379,30 @@ rc_refresh() {
 	if [ -z "$path" ]; then
 		# 空路径 = 刷根目录
 		out=$(rclone rc vfs/refresh \
-			--rc-addr "$RC_ADDR" --rc-no-auth \
+			--rc-addr "$RC_ADDR" --rc-no-auth $RC_COMMON \
 			--timeout 300s --contimeout 5s 2>&1)
 	elif [ "$rec" = "1" ]; then
 		out=$(rclone rc vfs/refresh dir="$path" recursive=true \
-			--rc-addr "$RC_ADDR" --rc-no-auth \
+			--rc-addr "$RC_ADDR" --rc-no-auth $RC_COMMON \
 			--timeout 300s --contimeout 5s 2>&1)
 	else
 		out=$(rclone rc vfs/refresh dir="$path" \
-			--rc-addr "$RC_ADDR" --rc-no-auth \
+			--rc-addr "$RC_ADDR" --rc-no-auth $RC_COMMON \
 			--timeout 300s --contimeout 5s 2>&1)
 	fi
+	# 先看成功标记：rc 成功时会返回 "路径": "OK"。
+	# 注意不能先匹配 not found —— rclone 在缺少 getent 等环境问题时会在 stderr
+	# 打印 "... executable file not found in $PATH"，但刷新其实已经成功。
 	case "$out" in
-		*'"error"'*|*'not found'*)
-			echo "$out" >&2
-			return 1
+		*'"OK"'*|*'OK'*) 
+			# 但如果 result 里明确带了错误，仍算失败
+			case "$out" in
+				*'"error"'*) echo "$out" >&2; return 1 ;;
+				*'file does not exist'*|*'object not found'*)
+					echo "$out" >&2; return 1 ;;
+			esac
+			return 0
 			;;
-		*OK*) return 0 ;;
 	esac
 	echo "$out" >&2
 	return 1
@@ -497,7 +512,7 @@ do_refresh() {
 	fi
 
 	# 先探测 rc 是否在跑，没开 rc 的老挂载直接回退到 SIGHUP
-	if ! rclone rc vfs/list --rc-addr "$RC_ADDR" --rc-no-auth \
+	if ! rclone rc vfs/list --rc-addr "$RC_ADDR" --rc-no-auth $RC_COMMON \
 		--timeout 10s --contimeout 3s >/dev/null 2>&1; then
 		# 指定了路径/层级时不要退化成 SIGHUP —— 那样既没解决问题，
 		# 还会让用户误以为成功了
