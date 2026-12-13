@@ -184,10 +184,10 @@
 				<label class="cbi-value-title"><%:按层级刷新%></label>
 				<div class="cbi-value-field">
 					<form method="post" action="<%=url('admin/status/rclonemount/refresh_depth')%>"
-					      style="display:inline">
+					      style="display:flex;flex-wrap:wrap;align-items:center;gap:0.4em;max-width:100%">
 						<input type="hidden" name="token" value="<%=token or ''%>"/>
 						<label><%:刷新到第%></label>
-						<select name="depth" style="width:auto">
+						<select name="depth" style="width:auto;max-width:5em">
 							<% for _, d in ipairs({1,2,3,4,5,6}) do %>
 								<option value="<%=d%>"<% if d == 2 then %> selected<% end %>><%=d%></option>
 							<% end %>
@@ -210,39 +210,37 @@
 					<% if saved_paths and #saved_paths > 0 then %>
 					<form method="post" action="<%=url('admin/status/rclonemount/refresh_saved')%>">
 						<input type="hidden" name="token" value="<%=token or ''%>"/>
-						<table class="cbi-section-table" style="width:auto;min-width:36em">
-							<tr class="cbi-section-table-titles">
-								<th style="width:3em">
-									<input type="checkbox" id="rp_all"
-									       onclick="var c=document.querySelectorAll('.rp_chk');for(var i=0;i<c.length;i++)c[i].checked=this.checked"
-									       title="<%:全选%>"/>
-								</th>
-								<th><%:路径%></th>
-								<th style="width:7em"><%:层级%></th>
-							</tr>
+						<div style="display:flex;align-items:center;gap:0.5em;margin-bottom:0.5em">
+							<input type="checkbox" id="rp_all"
+							       onclick="var c=document.querySelectorAll('.rp_chk');for(var i=0;i<c.length;i++)c[i].checked=this.checked"/>
+							<label for="rp_all"><%:全选 / 取消全选%></label>
+						</div>
+						<div style="display:flex;flex-direction:column;gap:0.4em;max-width:100%">
 							<% for _, p in ipairs(saved_paths) do %>
-							<tr class="cbi-section-table-row">
-								<td>
-									<input type="checkbox" class="rp_chk" name="sel"
-									       value="<%=p.idx%>" checked/>
-								</td>
-								<td style="font-family:monospace">
+							<label style="display:flex;align-items:center;gap:0.6em;padding:0.5em 0.7em;
+							              border:1px solid #ddd;border-radius:4px;background:#fafafa;
+							              max-width:100%;box-sizing:border-box;cursor:pointer">
+								<input type="checkbox" class="rp_chk" name="sel"
+								       value="<%=p.idx%>" checked
+								       style="flex:0 0 auto;margin:0"/>
+								<span style="flex:1 1 auto;min-width:0;word-break:break-all;
+								            font-family:monospace;font-size:0.95em">
 									<%=p.path%>
-									<% if not p.enabled then %>
-										<span class="cbi-value-description">(<%:已停用%>)</span>
-									<% end %>
-								</td>
-								<td>
+								</span>
+								<span style="flex:0 0 auto;white-space:nowrap;font-size:0.85em;color:#666">
 									<% if p.depth and p.depth > 0 then %>
 										<%=p.depth%> <%:层%>
 									<% else %>
 										<%:递归%>
 									<% end %>
-								</td>
-							</tr>
+									<% if not p.enabled then %>(<%:停用%>)<% end %>
+								</span>
+							</label>
 							<% end %>
-						</table>
-						<input type="submit" class="cbi-button cbi-button-apply" value="<%:刷新勾选的路径%>"/>
+						</div>
+						<div style="margin-top:0.6em">
+							<input type="submit" class="cbi-button cbi-button-apply" value="<%:刷新勾选的路径%>"/>
+						</div>
 					</form>
 					<div class="cbi-value-description">
 						<%:勾选后点按钮，递归刷新所选目录及其全部子目录，覆盖所有层级。%>
@@ -263,7 +261,7 @@
 						<form method="post" action="<%=url('admin/status/rclonemount/refresh_path')%>"
 						      style="margin-top:0.5em">
 							<input type="hidden" name="token" value="<%=token or ''%>"/>
-							<textarea name="paths" rows="3" style="width:42em;font-family:monospace"
+							<textarea name="paths" rows="3" style="width:100%;max-width:42em;box-sizing:border-box;font-family:monospace"
 							          placeholder="夸克云盘/动漫&#10;夸克云盘/动漫:3"></textarea>
 							<br/>
 							<input type="submit" class="cbi-button cbi-button-action" value="<%:刷新这些路径%>"/>
