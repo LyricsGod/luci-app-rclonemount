@@ -6,17 +6,20 @@ if [ -x /etc/init.d/rclonemount ]; then
 	/etc/init.d/rclonemount enable
 fi
 
-# 定时任务：每天刷新目录缓存 + 轮转日志
+# 日志轮转（每天 4:10）。定时刷新已改为在「配置 → 定时刷新」里设置，
+# 默认关闭；开启后由 CBI 保存回调调用 rclonemount cron-sync 写入 crontab。
 LOG=$(uci -q get rclonemount.main.logfile 2>/dev/null)
 [ -z "$LOG" ] && LOG="/mnt/nvme0n1p5/Logs/rclone-alist.log"
 
 touch /etc/crontabs/root
-if ! grep -q 'rclonemount refresh-saved' /etc/crontabs/root 2>/dev/null; then
+if ! grep -q 'rclone-alist.log.1' /etc/crontabs/root 2>/dev/null; then
 	cat >> /etc/crontabs/root <<EOF
-0 4 * * * /usr/bin/rclonemount refresh-saved
 10 4 * * * cp $LOG $LOG.1 2>/dev/null; > $LOG 2>/dev/null
 EOF
 fi
+
+# 同步一次定时刷新配置（默认关闭，不会写入任何刷新行）
+/usr/bin/rclonemount cron-sync >/dev/null 2>&1
 
 # 看门狗：挂载掉了就自动挂回去。
 # 主动执行过 stop 会留下标记文件，那种情况不自动恢复。
