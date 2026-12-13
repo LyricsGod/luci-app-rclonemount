@@ -113,6 +113,10 @@ function index()
 		cbi("rclonemount"), _("配置"), 20).leaf = true
 
 	entry({"admin", "status", "rclonemount", "refresh"},  post("action_refresh")).leaf  = true
+	entry({"admin", "status", "rclonemount", "refresh_depth"},
+		post("action_refresh_depth")).leaf = true
+	entry({"admin", "status", "rclonemount", "refresh_path"},
+		post("action_refresh_path")).leaf = true
 	entry({"admin", "status", "rclonemount", "remount"},  post("action_remount")).leaf  = true
 	entry({"admin", "status", "rclonemount", "umount"},   post("action_umount")).leaf   = true
 	entry({"admin", "status", "rclonemount", "jellyfin"}, post("action_jellyfin")).leaf = true
@@ -191,46 +195,92 @@ function action_status()
 	})
 end
 
-function action_refresh()
-	-- 可选路径参数：填了就递归刷新该子树（覆盖所有层级），
-	-- 留空则只刷根 + 一级 + 二级目录。
-	local path = (http.formvalue("path") or ""):gsub("^%s+", ""):gsub("%s+$", "")
-
-	-- 路径会拼进 shell 命令，必须白名单校验。
-	-- Lua 5.1 没有 \u{} 转义，中文按 UTF-8 字节判断（>=0x80 一律放行）。
-	if path ~= "" then
-		local bad = false
-		for i = 1, #path do
-			local b = path:byte(i)
-			local c = string.char(b)
-			if not (c:match("[%w]") or c == "_" or c == "."
-				or c == "-" or c == "/" or c == " " or b >= 128) then
-				bad = true
-				break
-			end
-		end
-		if bad then
-			flash("路径包含不允许的字符，只支持字母、数字、中文、空格和 _ . - /", "error")
-			back()
-			return
+-- 校验并归一化用户填的路径。返回 (ok, 错误信息或nil)
+-- 路径会拼进 shell 命令，必须白名单校验。
+-- Lua 5.1 没有 \u{} 转义，中文按 UTF-8 字节判断（>=0x80 一律放行）。
+local function check_path(path)
+	for i = 1, #path do
+		local b = path:byte(i)
+		local c = string.char(b)
+		if not (c:match("[%w]") or c == "_" or c == "."
+			or c == "-" or c == "/" or c == " " or c == ":" or b >= 128) then
+			return false, "路径包含不允许的字符，只支持字母、数字、中文、空格和 _ . - / :"
 		end
 	end
+	return true
+end
 
-	local cmd = CTRL .. " refresh"
-	if path ~= "" then
-		-- 用单引号包住，路径里的空格才不会被 shell 拆开
-		cmd = cmd .. " '" .. path:gsub("'", "'\\''") .. "'"
-	end
+-- 去掉首尾空白
+local function trim(s)
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
 
+-- 执行命令并把结果以提示条形式显示
+local function run_and_flash(cmd, ok_default)
 	local out = util.exec(cmd .. " 2>&1") or ""
 	out = out:gsub("%s+$", "")
-	if out == "" then out = "已刷新目录缓存" end
+	if out == "" then out = ok_default or "已刷新目录缓存" end
 	if out:find("失败") or out:find("未找到挂载进程") then
 		flash(out, "error")
 	else
 		flash(out, "info")
 	end
 	back()
+end
+
+-- 按层级刷新：刷新根目录 + 到第 N 层的所有目录
+function action_refresh_depth()
+	local depth = trim(http.formvalue("depth") or "2")
+	if not depth:match("^%d+$") then
+		flash("层级必须是数字", "error")
+		back()
+		return
+	end
+	-- 限制范围，避免误操作把层级设太大导致极慢
+	local n = tonumber(depth)
+	if n < 1 or n > 6 then
+		flash("层级范围是 1 到 6", "error")
+		back()
+		return
+	end
+	run_and_flash(CTRL .. " refresh-depth " .. n)
+end
+
+-- 按路径刷新：支持多行、逗号、分号分隔，每行可写「路径:层级」
+function action_refresh_path()
+	local raw = http.formvalue("paths") or ""
+
+	-- 逐行/逐段校验。把逗号、分号也当分隔符统一处理
+	local items = {}
+	for piece in (raw .. "\n"):gmatch("([^,;\n]*)[,;\n]") do
+		local p = trim(piece)
+		if p ~= "" then
+			local ok, err = check_path(p)
+			if not ok then
+				flash(err .. "（出错项：" .. p .. "）", "error")
+				back()
+				return
+			end
+			items[#items + 1] = p
+		end
+	end
+
+	if #items == 0 then
+		flash("请至少填一个路径", "error")
+		back()
+		return
+	end
+
+	-- 用换行重新拼装后整体用单引号包住传给脚本，
+	-- 脚本内部会按行处理，这样多行/逗号两种写法都能工作
+	local joined = table.concat(items, "\n")
+	joined = joined:gsub("'", "'\\''")
+	run_and_flash(CTRL .. " refresh-path '" .. joined .. "'")
+end
+
+function action_refresh()
+	-- 兼容旧入口：等同于按层级刷新 2 层
+	run_and_flash(CTRL .. " refresh")
 end
 
 function action_remount()

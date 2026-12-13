@@ -50,6 +50,13 @@ o.description = translate(
 	"默认 5574 是为了避开 5572（部分固件用它跑 rclone rcd）和 5573。" ..
 	"改完需要「重新挂载」才生效")
 
+o = s:option(Value, "depth_skip", translate("按层级刷新时跳过的顶层目录"))
+o.default = "本机储存"
+o.description = translate(
+	"空格分隔。按层级刷新会递归枚举挂载点下的目录，像「本机储存」这种把整个" ..
+	"路由器根文件系统映射进来的挂载，枚举会一路走到 /proc、/sys，极慢且刷大量报错。" ..
+	"列在这里的顶层目录会被跳过。路径刷新不受此限制")
+
 -- ============================ WebDAV ============================
 s = m:section(NamedSection, "webdav", "webdav", translate("WebDAV 设置"))
 s.addremove = false

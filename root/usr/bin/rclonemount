@@ -3,10 +3,12 @@
 # rclonemount - 网盘挂载控制脚本
 #   网盘 -> Alist/OpenList(WebDAV) -> rclone mount -> Jellyfin
 #
-# 用法: rclonemount {start|stop|restart|refresh [路径]|status}
+# 用法: rclonemount {start|stop|restart|refresh|refresh-depth|refresh-path|status}
 #
-#   refresh 不带参数：刷新根 + 一级 + 二级目录（全量兜底）
-#   refresh 夸克云盘/动漫/FX战士久留美：递归刷新该子树（推荐，覆盖所有层级）
+#   refresh-depth [N]        按层级刷新：根目录 + 到第 N 层的所有目录，不递归。默认 N=2
+#   refresh-path  <路径...>  按路径递归刷新，覆盖所有层级。支持多行、逗号或分号分隔，
+#                            每行可写成「路径:层级」改为按层级刷新该路径
+#   refresh                  等同于 refresh-depth 2
 #
 # 所有参数从 /etc/config/rclonemount 读取，带默认值兜底，
 # 因此即使配置文件缺失也能正常启动。
@@ -61,6 +63,10 @@ load_conf() {
 	# rclone 远程控制端口：刷新目录缓存走 vfs/refresh，必须固定一个本机端口。
 	# 选 5574 是为了避开 5572（有些固件用它跑 rclone rcd）和 5573。
 	RC_ADDR=$(cfg main rc_addr "127.0.0.1:5574")
+	# 按层级刷新时要跳过的顶层目录（空格分隔）。
+	# 「本机储存」这类挂载把整个根文件系统映射进来，深度枚举会走到 /proc、/sys，
+	# 极慢且刷大量报错，默认排除。
+	DEPTH_SKIP=$(cfg main depth_skip "本机储存")
 
 	# --- 并发与重试 ---
 	TRANSFERS=$(cfg network transfers "4")
@@ -323,10 +329,162 @@ do_stop() {
 	log "已卸载 $MOUNTPOINT"
 }
 
+# 递归枚举挂载点下的目录，输出相对挂载点的路径，深度到 max 层为止。
+#   list_dirs_to_depth <起始目录> <当前相对路径> <当前层> <最大层>
+# 例如 max=2 输出「夸克云盘」「夸克云盘/动漫」，不输出「夸克云盘/动漫/XXX」。
+#
+# 会跳过 DEPTH_SKIP 里列出的顶层目录。像「本机储存」这种把整个路由器根文件系统
+# 映射进来的挂载，深度枚举会一路走到 /proc、/sys，既极慢又会刷出大量
+# "file does not exist" 报错，必须排除。
+list_dirs_to_depth() {
+	local base="$1" rel="$2" cur="$3" max="$4" d name newrel skip
+	[ "$cur" -gt "$max" ] && return 0
+	for d in "$base"/*; do
+		[ -d "$d" ] || continue
+		name=$(basename "$d")
+		if [ -n "$rel" ]; then newrel="$rel/$name"; else newrel="$name"; fi
+
+		# 只在第一层做排除判断
+		if [ -z "$rel" ]; then
+			skip=0
+			for s in $DEPTH_SKIP; do
+				[ "$name" = "$s" ] && { skip=1; break; }
+			done
+			[ "$skip" = "1" ] && continue
+		fi
+
+		printf '%s\n' "$newrel"
+		[ "$cur" -lt "$max" ] && list_dirs_to_depth "$d" "$newrel" $((cur + 1)) "$max"
+	done
+	return 0
+}
+
+# 归一化用户填的路径：去掉挂载点前缀、首尾斜杠、多余空格
+normalize_path() {
+	echo "$1" | sed "s|^${MOUNTPOINT}/*||; s|^/*||; s|/*$||"
+}
+
+# 单次 rc 刷新调用。成功返回 0，失败把原因写到 stderr。
+#   rc_refresh <相对路径> [recursive]
+rc_refresh() {
+	local path="$1" rec="$2" out
+	if [ -z "$path" ]; then
+		# 空路径 = 刷根目录
+		out=$(rclone rc vfs/refresh \
+			--rc-addr "$RC_ADDR" --rc-no-auth \
+			--timeout 300s --contimeout 5s 2>&1)
+	elif [ "$rec" = "1" ]; then
+		out=$(rclone rc vfs/refresh dir="$path" recursive=true \
+			--rc-addr "$RC_ADDR" --rc-no-auth \
+			--timeout 300s --contimeout 5s 2>&1)
+	else
+		out=$(rclone rc vfs/refresh dir="$path" \
+			--rc-addr "$RC_ADDR" --rc-no-auth \
+			--timeout 300s --contimeout 5s 2>&1)
+	fi
+	case "$out" in
+		*'"error"'*|*'not found'*)
+			echo "$out" >&2
+			return 1
+			;;
+		*OK*) return 0 ;;
+	esac
+	echo "$out" >&2
+	return 1
+}
+
+# 按层级刷新：刷根目录 + 到 depth 层的所有目录（不递归）。
+# 默认 depth=2，对应「夸克云盘/动漫」这一层，能覆盖大部分新增。
+# 每个目录单独一次 rc，单个失败不影响其它。
+# 输出：成功条数 失败条数（通过全局变量返回）
+refresh_by_depth() {
+	local depth="$1"
+	local ok=0 fail=0 dir tmp
+
+	rc_refresh "" 0 2>/dev/null || fail=$((fail + 1))
+	[ $fail -eq 0 ] && ok=$((ok + 1))
+
+	tmp=$(mktemp -t rcdirs.XXXXXX) || return 1
+	list_dirs_to_depth "$MOUNTPOINT" "" 1 "$depth" > "$tmp"
+
+	while IFS= read -r dir; do
+		[ -n "$dir" ] || continue
+		# 单个目录失败不打印原因，只计数 —— 否则深度枚举时会刷出大量
+		# "file does not exist" 噪音，反而看不到汇总结果
+		if rc_refresh "$dir" 0 2>/dev/null; then
+			ok=$((ok + 1))
+		else
+			fail=$((fail + 1))
+		fi
+	done < "$tmp"
+	rm -f "$tmp"
+
+	REFRESH_OK=$ok
+	REFRESH_FAIL=$fail
+	[ "$ok" -gt 0 ]
+}
+
+# 按路径刷新：支持多个路径，每行一个，也可用逗号/分号分隔。
+# 每个路径递归刷新，覆盖其下所有层级。
+# 若某行写成「路径:层级」，则改为按该层级刷新该路径下的目录（不递归）。
+# 例：
+#   夸克云盘/动漫
+#   夸克云盘/剧集:3
+refresh_by_paths() {
+	local spec ok=0 fail=0 total=0
+	local path depth dir tmp
+
+	# 把逗号、分号统一成换行，方便逐行处理
+	spec=$(printf '%s' "$1" | tr ',;' '\n')
+
+	tmp=$(mktemp -t rcpaths.XXXXXX) || return 1
+	printf '%s\n' "$spec" > "$tmp"
+
+	while IFS= read -r path; do
+		# 去掉首尾空白
+		path=$(echo "$path" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+		[ -n "$path" ] || continue
+		path=$(normalize_path "$path")
+		[ -n "$path" ] || continue
+
+		# 支持「路径:层级」写法
+		depth=""
+		case "$path" in
+			*:[0-9]|*:[0-9][0-9])
+				depth="${path##*:}"
+				path="${path%:*}"
+				;;
+		esac
+
+		total=$((total + 1))
+
+		if [ -n "$depth" ]; then
+			# 指定了层级：刷该路径本身 + 其下到 depth 层的子目录（不递归）
+			if rc_refresh "$path" 0 2>/dev/null; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+			local sub
+			sub=$(mktemp -t rcsub.XXXXXX) || continue
+			list_dirs_to_depth "$MOUNTPOINT/$path" "$path" 1 "$depth" > "$sub"
+			while IFS= read -r dir; do
+				[ -n "$dir" ] || continue
+				if rc_refresh "$dir" 0 2>/dev/null; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+			done < "$sub"
+			rm -f "$sub"
+		else
+			# 没指定层级：递归刷整个子树，覆盖所有层级
+			if rc_refresh "$path" 1; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+		fi
+	done < "$tmp"
+	rm -f "$tmp"
+
+	REFRESH_OK=$ok
+	REFRESH_FAIL=$fail
+	[ "$ok" -gt 0 ]
+}
+
 do_refresh() {
 	load_conf
 
-	local target="$1"
+	local mode="$1" arg="$2"
 
 	local pid
 	pid=$(cat "$PIDFILE" 2>/dev/null | tr -d '\n')
@@ -338,120 +496,85 @@ do_refresh() {
 		return 1
 	fi
 
-	# 首选 rclone rc 的 vfs/refresh：它会真正重新拉取目录，新增和删除都能同步。
-	# 不能用 kill -HUP 代替 —— HUP 走 Dir.ForgetAll()，遇到带 virtual entry 的
-	# 目录会跳过清空，而且完全不碰内核 FUSE 缓存，实际表现为「点了刷新没反应」。
-	if refresh_via_rc "$target"; then
-		log "已刷新目录缓存 (rc, PID $pid${target:+, $target})"
-		if [ -n "$target" ]; then
-			echo "已刷新：$target"
-		else
-			echo "已刷新目录缓存"
-		fi
-		return 0
-	fi
-
-	# 指定了路径但刷新失败时，不要退化成 SIGHUP 全量刷 —— 那样既没解决
-	# 指定目录的问题，还会让用户误以为成功了。
-	if [ -n "$target" ]; then
-		echo "刷新失败：$target（请确认路径存在，或先用不带参数的刷新）"
-		return 1
-	fi
-
-	# 回退：老挂载没有 --rc 时退回 SIGHUP（只能清 rclone 内存 dircache，
-	# 覆盖不到 virtual entry 和内核缓存，属于尽力而为）
-	if kill -HUP "$pid" 2>/dev/null; then
-		log "已刷新目录缓存 (SIGHUP 回退, PID $pid)"
-		echo "已刷新目录缓存（SIGHUP 回退：未启用 rc，可能无法清掉新增/删除的条目，建议重新挂载）"
-		return 0
-	fi
-
-	echo "刷新失败：rc 不可用且无法向 PID $pid 发送 SIGHUP"
-	return 1
-}
-
-# 通过 rclone rc 强制重读目录。成功返回 0。
-#
-# 两种模式：
-#   1) 指定路径：refresh_via_rc <相对挂载点的路径>
-#      递归刷新该子树，覆盖其下所有层级。追剧时直接指定剧集目录，最准也最快
-#      （实测「夸克云盘/动漫」递归约 14 秒）。
-#   2) 不指定路径：逐个刷「根 + 一级 + 二级目录」，不递归。
-#      这是全量兜底，实测 800 个三级目录逐个刷要 158 秒，
-#      而二级目录递归刷全部耗时更久（>5 分钟），所以默认只扫到二级。
-#      三级及更深的目录请用模式 1 指定。
-refresh_via_rc() {
-	local target="$1"
-	local dirs dir out ok=0 fail=0
-
 	# 先探测 rc 是否在跑，没开 rc 的老挂载直接回退到 SIGHUP
-	rclone rc vfs/list --rc-addr "$RC_ADDR" --rc-no-auth \
-		--timeout 10s --contimeout 3s >/dev/null 2>&1 || return 1
-
-	# --- 模式 1：指定路径，递归刷新子树 ---
-	if [ -n "$target" ]; then
-		# 去掉可能带上的挂载点前缀和首尾斜杠，rc 要的是相对挂载点的路径
-		target=$(echo "$target" | sed "s|^${MOUNTPOINT}/*||; s|^/*||; s|/*$||")
-		if [ -z "$target" ]; then
-			# 传的就是挂载点本身，退化成刷根
-			out=$(rclone rc vfs/refresh \
-				--rc-addr "$RC_ADDR" --rc-no-auth \
-				--timeout 300s --contimeout 5s 2>&1)
-		else
-			out=$(rclone rc vfs/refresh dir="$target" recursive=true \
-				--rc-addr "$RC_ADDR" --rc-no-auth \
-				--timeout 300s --contimeout 5s 2>&1)
+	if ! rclone rc vfs/list --rc-addr "$RC_ADDR" --rc-no-auth \
+		--timeout 10s --contimeout 3s >/dev/null 2>&1; then
+		# 指定了路径/层级时不要退化成 SIGHUP —— 那样既没解决问题，
+		# 还会让用户误以为成功了
+		if [ -n "$arg" ]; then
+			echo "刷新失败：rc 不可用（挂载未启用 --rc），请先「重新挂载」"
+			return 1
 		fi
-		case "$out" in
-			*'"error"'*|*'not found'*)
-				echo "刷新失败：$out" >&2
-				return 1
-				;;
-			*OK*) return 0 ;;
-		esac
-		echo "刷新返回异常：$out" >&2
+		if kill -HUP "$pid" 2>/dev/null; then
+			log "已刷新目录缓存 (SIGHUP 回退, PID $pid)"
+			echo "已刷新目录缓存（SIGHUP 回退：未启用 rc，可能无法清掉新增/删除的条目，建议重新挂载）"
+			return 0
+		fi
+		echo "刷新失败：rc 不可用且无法向 PID $pid 发送 SIGHUP"
 		return 1
 	fi
 
-	# --- 模式 2：全量兜底，根 + 一级 + 二级，不递归 ---
-	dirs=""
-	for d in "$MOUNTPOINT"/*; do
-		[ -d "$d" ] || continue
-		dirs="$dirs $(basename "$d")"
-		for e in "$d"/*; do
-			[ -d "$e" ] || continue
-			dirs="$dirs $(basename "$d")/$(basename "$e")"
-		done
-	done
+	REFRESH_OK=0
+	REFRESH_FAIL=0
 
-	# 先刷根目录（空 dir 表示根）
-	out=$(rclone rc vfs/refresh \
-		--rc-addr "$RC_ADDR" --rc-no-auth \
-		--timeout 60s --contimeout 5s 2>&1)
-	case "$out" in
-		*'"error"'*) echo "rc 刷新根目录失败：$out" >&2; fail=$((fail + 1)) ;;
-		*OK*)        ok=$((ok + 1)) ;;
-		*)           echo "rc 刷新根目录返回异常：$out" >&2; fail=$((fail + 1)) ;;
+	case "$mode" in
+		depth)
+			# 按层级刷新，默认 2 层
+			local depth="${arg:-2}"
+			case "$depth" in
+				''|*[!0-9]*) echo "层级必须是数字"; return 1 ;;
+			esac
+			[ "$depth" -lt 1 ] && { echo "层级至少为 1"; return 1; }
+			[ "$depth" -gt 6 ] && { echo "层级最大 6（再深建议用路径刷新）"; return 1; }
+
+			refresh_by_depth "$depth"
+			local rc=$?
+			log "按层级刷新 depth=$depth: ok=$REFRESH_OK fail=$REFRESH_FAIL (PID $pid)"
+			if [ "$rc" != "0" ]; then
+				echo "刷新失败：所有目录都没刷成功"
+				return 1
+			fi
+			if [ "$REFRESH_FAIL" -gt 0 ]; then
+				echo "已按 $depth 层刷新：成功 $REFRESH_OK 个，失败 $REFRESH_FAIL 个"
+			else
+				echo "已按 $depth 层刷新：成功 $REFRESH_OK 个目录"
+			fi
+			return 0
+			;;
+
+		path)
+			if [ -z "$arg" ]; then
+				echo "请至少填一个路径"
+				return 1
+			fi
+			refresh_by_paths "$arg"
+			local rc=$?
+			log "按路径刷新: ok=$REFRESH_OK fail=$REFRESH_FAIL (PID $pid)"
+			if [ "$rc" != "0" ]; then
+				echo "刷新失败：没有路径刷新成功，请检查路径是否存在"
+				return 1
+			fi
+			if [ "$REFRESH_FAIL" -gt 0 ]; then
+				echo "已刷新：成功 $REFRESH_OK 个，失败 $REFRESH_FAIL 个"
+			else
+				echo "已刷新：成功 $REFRESH_OK 个目录"
+			fi
+			return 0
+			;;
+
+		*)
+			# 兼容旧调用：不带参数等同于按层级刷新（默认 2 层）
+			refresh_by_depth 2
+			local rc=$?
+			log "全量刷新 depth=2: ok=$REFRESH_OK fail=$REFRESH_FAIL (PID $pid)"
+			if [ "$rc" != "0" ]; then
+				echo "刷新失败：所有目录都没刷成功"
+				return 1
+			fi
+			echo "已刷新目录缓存：成功 $REFRESH_OK 个目录"
+			return 0
+			;;
 	esac
-
-	# 再逐个刷一级、二级目录
-	for dir in $dirs; do
-		out=$(rclone rc vfs/refresh dir="$dir" \
-			--rc-addr "$RC_ADDR" --rc-no-auth \
-			--timeout 60s --contimeout 5s 2>&1)
-		case "$out" in
-			*'"error"'*) fail=$((fail + 1)) ;;
-			*OK*)        ok=$((ok + 1)) ;;
-			*)           fail=$((fail + 1)) ;;
-		esac
-	done
-
-	if [ "$ok" -gt 0 ]; then
-		[ "$fail" -gt 0 ] && echo "已刷新 $ok 个目录，$fail 个失败（详见系统日志）" >&2
-		return 0
-	fi
-	echo "rc 刷新全部失败（$fail 个）" >&2
-	return 1
 }
 
 do_status() {
@@ -471,11 +594,16 @@ case "$1" in
 	start)     do_start ;;
 	stop)      do_stop ;;
 	restart)   do_stop; sleep 1; do_start ;;
-	refresh|reload) do_refresh "$2" ;;
+	refresh|reload) do_refresh "" "" ;;
+	refresh-depth|refresh_depth) do_refresh depth "$2" ;;
+	refresh-path|refresh_path)  do_refresh path  "$2" ;;
 	status)    do_status ;;
 	sync)      load_conf; sync_webdav ;;
 	*)
-		echo "用法: $0 {start|stop|restart|refresh [路径]|status|sync}"
+		echo "用法: $0 {start|stop|restart|refresh|status|sync}"
+		echo "  refresh-depth [层数]   按层级刷新，默认 2 层"
+		echo "  refresh-path  <路径>   按路径递归刷新，支持多行/逗号分隔"
+		echo "  refresh                等同于 refresh-depth 2"
 		exit 1
 		;;
 esac

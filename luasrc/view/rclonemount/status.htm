@@ -181,21 +181,47 @@
 		<div class="cbi-section-node">
 
 			<div class="cbi-value">
-				<label class="cbi-value-title"><%:刷新目录缓存%></label>
+				<label class="cbi-value-title"><%:按层级刷新%></label>
 				<div class="cbi-value-field">
-					<form method="post" action="<%=url('admin/status/rclonemount/refresh')%>">
+					<form method="post" action="<%=url('admin/status/rclonemount/refresh_depth')%>"
+					      style="display:inline">
 						<input type="hidden" name="token" value="<%=token or ''%>"/>
-						<input type="text" name="path" value="" style="width:42em"
-						       placeholder="<%:留空=刷新到二级目录；填写如 夸克云盘/动漫/FX战士久留美 可递归刷新该目录%>"/>
-						<input type="submit" class="cbi-button cbi-button-apply" value="<%:立即刷新%>"/>
+						<label><%:刷新到第%></label>
+						<select name="depth" style="width:auto">
+							<% for _, d in ipairs({1,2,3,4,5,6}) do %>
+								<option value="<%=d%>"<% if d == 2 then %> selected<% end %>><%=d%></option>
+							<% end %>
+						</select>
+						<label><%:层%></label>
+						<input type="submit" class="cbi-button cbi-button-apply" value="<%:按层级刷新%>"/>
 					</form>
 					<div class="cbi-value-description">
-						<%:网盘里新增了片子但 Jellyfin 扫不到时点这个。只清目录缓存，不重新挂载。%>
+						<%:刷新根目录以及到第 N 层的所有目录，不递归。默认 2 层。%>
 						<br/>
-						<strong><%:留空%></strong><%:：只刷新根、一级、二级目录（几秒完成，深于二级的新内容可能刷不到）。%>
+						<%:实测：2 层约 2 秒（夸克云盘/动漫 这一层），3 层约 34 秒。%>
+						<strong><%:深于 N 层的新内容刷不到，剧集目录请用下面的按路径刷新。%></strong>
+					</div>
+				</div>
+			</div>
+
+			<div class="cbi-value">
+				<label class="cbi-value-title"><%:按路径刷新%></label>
+				<div class="cbi-value-field">
+					<form method="post" action="<%=url('admin/status/rclonemount/refresh_path')%>">
+						<input type="hidden" name="token" value="<%=token or ''%>"/>
+						<textarea name="paths" rows="4" style="width:42em;font-family:monospace"
+						          placeholder="夸克云盘/动漫&#10;夸克云盘/剧集&#10;夸克云盘/电影"></textarea>
 						<br/>
-						<strong><%:填路径%></strong><%:：递归刷新该目录及其所有子目录，三级及更深的剧集目录请用这个。路径相对挂载点，例如%>
-						<code>夸克云盘/动漫/FX战士久留美</code>
+						<input type="submit" class="cbi-button cbi-button-apply" value="<%:按路径刷新%>"/>
+					</form>
+					<div class="cbi-value-description">
+						<%:一行一个路径，递归刷新该目录及其全部子目录，覆盖所有层级。也支持逗号或分号分隔。%>
+						<br/>
+						<%:路径相对挂载点，例如%> <code>夸克云盘/动漫</code>。
+						<%:若写成%> <code>夸克云盘/动漫:3</code>
+						<%:，则改为按该路径下的 3 层刷新（不递归，更快）。%>
+						<br/>
+						<%:实测：单个剧集目录约 2 秒，整个%> <code>夸克云盘/动漫</code> <%:约 14 秒。%>
 					</div>
 				</div>
 			</div>
