@@ -141,10 +141,10 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 
 ```sh
 # opkg 体系
-opkg install luci-app-rclonemount_1.2.1-1_all.ipk
+opkg install luci-app-rclonemount_1.2.2-1_all.ipk
 
 # APK 体系
-apk add --allow-untrusted luci-app-rclonemount-1.2.1-r0.apk
+apk add --allow-untrusted luci-app-rclonemount-1.2.2-r0.apk
 ```
 
 ### 方式一：免编译（推荐先试这个）
