@@ -192,8 +192,37 @@ function action_status()
 end
 
 function action_refresh()
-	-- 保留 stderr，失败原因要能显示到界面上
-	local out = util.exec(CTRL .. " refresh 2>&1") or ""
+	-- 可选路径参数：填了就递归刷新该子树（覆盖所有层级），
+	-- 留空则只刷根 + 一级 + 二级目录。
+	local path = (http.formvalue("path") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+
+	-- 路径会拼进 shell 命令，必须白名单校验。
+	-- Lua 5.1 没有 \u{} 转义，中文按 UTF-8 字节判断（>=0x80 一律放行）。
+	if path ~= "" then
+		local bad = false
+		for i = 1, #path do
+			local b = path:byte(i)
+			local c = string.char(b)
+			if not (c:match("[%w]") or c == "_" or c == "."
+				or c == "-" or c == "/" or c == " " or b >= 128) then
+				bad = true
+				break
+			end
+		end
+		if bad then
+			flash("路径包含不允许的字符，只支持字母、数字、中文、空格和 _ . - /", "error")
+			back()
+			return
+		end
+	end
+
+	local cmd = CTRL .. " refresh"
+	if path ~= "" then
+		-- 用单引号包住，路径里的空格才不会被 shell 拆开
+		cmd = cmd .. " '" .. path:gsub("'", "'\\''") .. "'"
+	end
+
+	local out = util.exec(cmd .. " 2>&1") or ""
 	out = out:gsub("%s+$", "")
 	if out == "" then out = "已刷新目录缓存" end
 	if out:find("失败") or out:find("未找到挂载进程") then

@@ -3,7 +3,10 @@
 # rclonemount - 网盘挂载控制脚本
 #   网盘 -> Alist/OpenList(WebDAV) -> rclone mount -> Jellyfin
 #
-# 用法: rclonemount {start|stop|restart|refresh|status}
+# 用法: rclonemount {start|stop|restart|refresh [路径]|status}
+#
+#   refresh 不带参数：刷新根 + 一级 + 二级目录（全量兜底）
+#   refresh 夸克云盘/动漫/FX战士久留美：递归刷新该子树（推荐，覆盖所有层级）
 #
 # 所有参数从 /etc/config/rclonemount 读取，带默认值兜底，
 # 因此即使配置文件缺失也能正常启动。
@@ -323,6 +326,8 @@ do_stop() {
 do_refresh() {
 	load_conf
 
+	local target="$1"
+
 	local pid
 	pid=$(cat "$PIDFILE" 2>/dev/null | tr -d '\n')
 	if [ -z "$pid" ]; then
@@ -336,10 +341,21 @@ do_refresh() {
 	# 首选 rclone rc 的 vfs/refresh：它会真正重新拉取目录，新增和删除都能同步。
 	# 不能用 kill -HUP 代替 —— HUP 走 Dir.ForgetAll()，遇到带 virtual entry 的
 	# 目录会跳过清空，而且完全不碰内核 FUSE 缓存，实际表现为「点了刷新没反应」。
-	if refresh_via_rc; then
-		log "已刷新目录缓存 (rc, PID $pid)"
-		echo "已刷新目录缓存"
+	if refresh_via_rc "$target"; then
+		log "已刷新目录缓存 (rc, PID $pid${target:+, $target})"
+		if [ -n "$target" ]; then
+			echo "已刷新：$target"
+		else
+			echo "已刷新目录缓存"
+		fi
 		return 0
+	fi
+
+	# 指定了路径但刷新失败时，不要退化成 SIGHUP 全量刷 —— 那样既没解决
+	# 指定目录的问题，还会让用户误以为成功了。
+	if [ -n "$target" ]; then
+		echo "刷新失败：$target（请确认路径存在，或先用不带参数的刷新）"
+		return 1
 	fi
 
 	# 回退：老挂载没有 --rc 时退回 SIGHUP（只能清 rclone 内存 dircache，
@@ -356,21 +372,48 @@ do_refresh() {
 
 # 通过 rclone rc 强制重读目录。成功返回 0。
 #
-# 不用 recursive=true：那会把整个网盘目录树全量重扫一遍，网盘大时会卡住好几分钟
-# 甚至超时（实测卡死 >60s）。这里改成逐个刷新「根 + 一级 + 二级目录」：
-#   根目录   —— 顶层变动可见（NAS / 夸克云盘 / 本机储存）
-#   一级目录 —— 夸克云盘 下直接新增的条目
-#   二级目录 —— 夸克云盘/剧集、夸克云盘/电影 这类真正放片子的一层，
-#               追剧场景下新集就出现在这一层，只刷到一级会漏
-# 每个目录单独一次 rc，单个失败不影响其它。
+# 两种模式：
+#   1) 指定路径：refresh_via_rc <相对挂载点的路径>
+#      递归刷新该子树，覆盖其下所有层级。追剧时直接指定剧集目录，最准也最快
+#      （实测「夸克云盘/动漫」递归约 14 秒）。
+#   2) 不指定路径：逐个刷「根 + 一级 + 二级目录」，不递归。
+#      这是全量兜底，实测 800 个三级目录逐个刷要 158 秒，
+#      而二级目录递归刷全部耗时更久（>5 分钟），所以默认只扫到二级。
+#      三级及更深的目录请用模式 1 指定。
 refresh_via_rc() {
+	local target="$1"
 	local dirs dir out ok=0 fail=0
 
 	# 先探测 rc 是否在跑，没开 rc 的老挂载直接回退到 SIGHUP
 	rclone rc vfs/list --rc-addr "$RC_ADDR" --rc-no-auth \
 		--timeout 10s --contimeout 3s >/dev/null 2>&1 || return 1
 
-	# 收集要刷新的目录：一级 + 二级（相对挂载点的路径）
+	# --- 模式 1：指定路径，递归刷新子树 ---
+	if [ -n "$target" ]; then
+		# 去掉可能带上的挂载点前缀和首尾斜杠，rc 要的是相对挂载点的路径
+		target=$(echo "$target" | sed "s|^${MOUNTPOINT}/*||; s|^/*||; s|/*$||")
+		if [ -z "$target" ]; then
+			# 传的就是挂载点本身，退化成刷根
+			out=$(rclone rc vfs/refresh \
+				--rc-addr "$RC_ADDR" --rc-no-auth \
+				--timeout 300s --contimeout 5s 2>&1)
+		else
+			out=$(rclone rc vfs/refresh dir="$target" recursive=true \
+				--rc-addr "$RC_ADDR" --rc-no-auth \
+				--timeout 300s --contimeout 5s 2>&1)
+		fi
+		case "$out" in
+			*'"error"'*|*'not found'*)
+				echo "刷新失败：$out" >&2
+				return 1
+				;;
+			*OK*) return 0 ;;
+		esac
+		echo "刷新返回异常：$out" >&2
+		return 1
+	fi
+
+	# --- 模式 2：全量兜底，根 + 一级 + 二级，不递归 ---
 	dirs=""
 	for d in "$MOUNTPOINT"/*; do
 		[ -d "$d" ] || continue
@@ -391,7 +434,7 @@ refresh_via_rc() {
 		*)           echo "rc 刷新根目录返回异常：$out" >&2; fail=$((fail + 1)) ;;
 	esac
 
-	# 再逐个刷一级目录
+	# 再逐个刷一级、二级目录
 	for dir in $dirs; do
 		out=$(rclone rc vfs/refresh dir="$dir" \
 			--rc-addr "$RC_ADDR" --rc-no-auth \
@@ -428,11 +471,11 @@ case "$1" in
 	start)     do_start ;;
 	stop)      do_stop ;;
 	restart)   do_stop; sleep 1; do_start ;;
-	refresh|reload) do_refresh ;;
+	refresh|reload) do_refresh "$2" ;;
 	status)    do_status ;;
 	sync)      load_conf; sync_webdav ;;
 	*)
-		echo "用法: $0 {start|stop|restart|refresh|status|sync}"
+		echo "用法: $0 {start|stop|restart|refresh [路径]|status|sync}"
 		exit 1
 		;;
 esac

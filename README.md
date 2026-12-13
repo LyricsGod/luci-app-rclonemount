@@ -19,7 +19,7 @@ OpenWrt / iStoreOS 上的 LuCI 网盘挂载管理界面。
 
 | 按钮 | 作用 |
 |---|---|
-| 立即刷新 | 通过 rclone rc 的 `vfs/refresh` 重新读目录，几秒完成，不中断播放。网盘新增了片子 Jellyfin 扫不到时用 |
+| 立即刷新 | 通过 rclone rc 的 `vfs/refresh` 重新读目录，不中断播放。网盘新增了片子 Jellyfin 扫不到时用；**填路径可递归刷新指定目录**（三级及更深的剧集目录必须填） |
 | 重新挂载 | 重新挂载让配置生效，完成后自动重启 Jellyfin 容器 |
 | 重启容器 | 修复容器内 `Transport endpoint is not connected` |
 | 卸载 | 只卸载不删数据 |
@@ -45,6 +45,33 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 
 > 注意：`--rc` 与 rclone 自带的 `--daemon` 不能同时用（父子进程会抢同一个 rc 端口，
 > 直接 `bind: address already in use` 起不来），所以挂载改用 `setsid` 自行后台化。
+
+**刷新要填路径才够深**
+
+刷新分两种模式，实测数据如下：
+
+| 模式 | 覆盖范围 | 实测耗时 |
+|---|---|---|
+| 留空 | 根 + 一级 + 二级目录（不递归） | 41 个目录约 75 秒 |
+| 填路径 | 该目录及其全部子目录（递归） | 单个剧集目录约 2 秒，「夸克云盘/动漫」约 14 秒 |
+
+网盘的实际结构通常是 `夸克云盘/动漫/FX战士久留美/xx.mkv` —— 剧集文件在**第三层**，
+所以只点「立即刷新」而不填路径，是刷不到新集的。这时在输入框里填：
+
+```
+夸克云盘/动漫/FX战士久留美
+```
+
+路径相对挂载点，带不带开头斜杠、带不带挂载点全路径都能识别。
+命令行等价写法：
+
+```sh
+/usr/bin/rclonemount refresh '夸克云盘/动漫/FX战士久留美'
+```
+
+> 为什么不干脆默认递归全盘：实测 800 个三级目录逐个刷要 158 秒，
+> 而「逐个二级目录递归刷」超过 5 分钟仍未完成，对路由器负载和 OpenList 的
+> 请求量都不划算。指定路径是又快又准的做法。
 
 **配置页**（状态 → 网盘挂载 → 配置）
 
@@ -75,10 +102,10 @@ rc 不可用时才回退到 SIGHUP，并在界面提示该回退可能无效。
 
 ```sh
 # opkg 体系
-opkg install luci-app-rclonemount_1.1.1-1_all.ipk
+opkg install luci-app-rclonemount_1.1.2-1_all.ipk
 
 # APK 体系
-apk add --allow-untrusted luci-app-rclonemount-1.1.1-r0.apk
+apk add --allow-untrusted luci-app-rclonemount-1.1.2-r0.apk
 ```
 
 ### 方式一：免编译（推荐先试这个）
@@ -139,7 +166,8 @@ luci-app-rclonemount/
 rclonemount start      # 挂载（会先同步 WebDAV 配置、等 OpenList 就绪）
 rclonemount stop       # 卸载
 rclonemount restart    # 重新挂载
-rclonemount refresh    # 刷新目录缓存（走 rclone rc，失败回退 SIGHUP）
+rclonemount refresh                 # 刷根+一级+二级目录
+rclonemount refresh 夸克云盘/动漫/XXX  # 递归刷新指定目录（推荐）
 rclonemount status     # 看状态
 rclonemount sync       # 只把 WebDAV 配置同步到 rclone.conf
 

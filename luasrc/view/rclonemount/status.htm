@@ -183,12 +183,19 @@
 			<div class="cbi-value">
 				<label class="cbi-value-title"><%:刷新目录缓存%></label>
 				<div class="cbi-value-field">
-					<form method="post" action="<%=url('admin/status/rclonemount/refresh')%>" style="display:inline">
+					<form method="post" action="<%=url('admin/status/rclonemount/refresh')%>">
 						<input type="hidden" name="token" value="<%=token or ''%>"/>
+						<input type="text" name="path" value="" style="width:42em"
+						       placeholder="<%:留空=刷新到二级目录；填写如 夸克云盘/动漫/FX战士久留美 可递归刷新该目录%>"/>
 						<input type="submit" class="cbi-button cbi-button-apply" value="<%:立即刷新%>"/>
 					</form>
 					<div class="cbi-value-description">
-						<%:网盘里新增了片子但 Jellyfin 扫不到时点这个。%><%:只清目录缓存，不重新挂载，几秒内完成。%>
+						<%:网盘里新增了片子但 Jellyfin 扫不到时点这个。只清目录缓存，不重新挂载。%>
+						<br/>
+						<strong><%:留空%></strong><%:：只刷新根、一级、二级目录（几秒完成，深于二级的新内容可能刷不到）。%>
+						<br/>
+						<strong><%:填路径%></strong><%:：递归刷新该目录及其所有子目录，三级及更深的剧集目录请用这个。路径相对挂载点，例如%>
+						<code>夸克云盘/动漫/FX战士久留美</code>
 					</div>
 				</div>
 			</div>
