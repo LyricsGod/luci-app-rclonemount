@@ -84,6 +84,23 @@ load_conf() {
 	# 极慢且刷大量报错，默认排除。
 	DEPTH_SKIP=$(cfg main depth_skip "本机储存")
 
+	# --- 定时刷新 ---
+	# cron_enabled: 0=关闭（默认），1=开启
+	# cron_time:    小时，0-23
+	# cron_minute:  分钟，0-59
+	# cron_period:  周期，daily / weekly / interval / custom
+	#   daily    -> 每天 cron_time:cron_minute
+	#   weekly   -> 每周一 cron_time:cron_minute
+	#   interval -> 每 N 小时的第 cron_minute 分（N=cron_every）
+	#   custom   -> 原样使用 cron_expr
+	CRON_ENABLED=$(cfg cron enabled 0)
+	CRON_HOUR=$(cfg cron hour 4)
+	CRON_MINUTE=$(cfg cron minute 0)
+	CRON_PERIOD=$(cfg cron period daily)
+	CRON_EVERY=$(cfg cron every 6)
+	CRON_WEEKDAY=$(cfg cron weekday 1)
+	CRON_EXPR=$(cfg cron expr "")
+
 	# rclone 在 iStoreOS 上会报 "Couldn't find configuration directory nor home
 	# directory: exec: getent: executable file not found in $PATH" —— 这个固件没有
 	# getent，rclone 找不到 HOME 就退回当前目录。虽然不影响 rc 调用，但会往
@@ -700,6 +717,69 @@ do_refresh() {
 	esac
 }
 
+# 生成定时刷新用的 crontab 行。末尾带固定标记便于精确管理，不碰用户的其它行。
+CRON_MARK="# rclonemount-refresh"
+build_cron_line() {
+	local spec
+	case "$CRON_PERIOD" in
+		daily)
+			spec="$CRON_MINUTE $CRON_HOUR * * *"
+			;;
+		weekly)
+			spec="$CRON_MINUTE $CRON_HOUR * * $CRON_WEEKDAY"
+			;;
+		interval)
+			case "$CRON_EVERY" in
+				''|*[!0-9]*) CRON_EVERY=6 ;;
+			esac
+			[ "$CRON_EVERY" -lt 1 ] && CRON_EVERY=6
+			[ "$CRON_EVERY" -gt 24 ] && CRON_EVERY=24
+			spec="$CRON_MINUTE */$CRON_EVERY * * *"
+			;;
+		custom)
+			spec="$CRON_EXPR"
+			;;
+		*)
+			spec="$CRON_MINUTE $CRON_HOUR * * *"
+			;;
+	esac
+	[ -z "$spec" ] && return 1
+	# 5 段以上才合法
+	[ "$(echo "$spec" | awk '{print NF}')" -eq 5 ] || return 1
+	printf '%s /usr/bin/rclonemount refresh-saved 2>/dev/null %s' "$spec" "$CRON_MARK"
+}
+
+# 把当前配置同步到 crontab：只增删带标记的那行，保留其他所有行
+sync_cron() {
+	load_conf
+	local line tmp
+
+	tmp=$(mktemp -t rccron.XXXXXX) || return 1
+	# 去掉旧的带标记行（含老版本无标记但指向 rclonemount refresh 的行）
+	grep -v "$CRON_MARK" /etc/crontabs/root 2>/dev/null \
+		| grep -v '/usr/bin/rclonemount refresh' \
+		> "$tmp" || true
+
+	if [ "$CRON_ENABLED" = "1" ]; then
+		line=$(build_cron_line) || { rm -f "$tmp"; echo "定时刷新配置无效"; return 1; }
+		printf '%s\n' "$line" >> "$tmp"
+		log "已启用定时刷新：$line"
+	else
+		log "定时刷新已关闭"
+	fi
+
+	cat "$tmp" > /etc/crontabs/root
+	rm -f "$tmp"
+
+	# 通知 crond 重新加载
+	if [ -x /etc/init.d/cron ]; then
+		/etc/init.d/cron restart >/dev/null 2>&1
+	else
+		killall -HUP crond 2>/dev/null
+	fi
+	return 0
+}
+
 do_status() {
 	load_conf
 	if is_mounted; then
@@ -721,6 +801,7 @@ case "$1" in
 	refresh-depth|refresh_depth) do_refresh depth "$2" ;;
 	refresh-path|refresh_path)  do_refresh path  "$2" ;;
 	refresh-saved|refresh_saved) do_refresh saved "$2" ;;
+	cron-sync|cron_sync)   sync_cron ;;
 	status)    do_status ;;
 	sync)      load_conf; sync_webdav ;;
 	*)
@@ -728,6 +809,7 @@ case "$1" in
 		echo "  refresh-depth [层数]   按层级刷新，默认 2 层"
 		echo "  refresh-path  <路径>   按路径递归刷新，支持多行/逗号分隔"
 		echo "  refresh                等同于 refresh-depth 2"
+		echo "  cron-sync              把配置里的定时刷新设置写入 crontab"
 		exit 1
 		;;
 esac
