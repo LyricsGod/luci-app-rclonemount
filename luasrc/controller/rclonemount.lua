@@ -19,10 +19,14 @@ local function sh(cmd)
 end
 
 local function uci_get(section, option, default)
-	local c = require("luci.model.uci").cursor()
-	local v = c:get(UCI, section, option)
-	if v == nil or v == "" then return default end
-	return v
+	local ok, c = pcall(require, "luci.model.uci")
+	if not ok or not c then return default end
+	-- cursor:get() 在「没有权限 / ubus 出错」时会返回 false + 错误串，
+	-- 老代码只判了 nil，false 一路传下去，后面拼字符串就炸成
+	-- "attempt to concatenate field 'mountpoint' (a boolean value)"，整页 500。
+	local ok2, v = pcall(function() return c.cursor():get(UCI, section, option) end)
+	if not ok2 or v == nil or v == false or v == "" then return default end
+	return tostring(v)
 end
 
 local function human_secs(s)
@@ -118,19 +122,67 @@ local function back()
 	http.redirect(dsp.build_url("admin/status/rclonemount/status"))
 end
 
--- 把一次性提示存进会话，跳到状态页后由页面取走显示。
+-- 把一次性提示暂存到「按会话区分的小文件」，跳到状态页后由页面取走显示。
 -- 以前这里用 2>/dev/null 把输出全吞了，刷新失败时界面毫无反馈，
 -- 用户只会以为「点了没反应」。
+--
+-- 注意：新版 LuCI（ucode dispatcher）已经删掉了 luci.http.getsession()，
+-- 继续调用会抛 "attempt to call field 'getsession' (a nil value)"，
+-- 整个 /admin/status/rclonemount/status 直接 500，页面就打不开了。
+-- 这里改用文件暂存，只依赖 dispatcher.context.authsession，版本无关。
+local FLASH_TTL = 300
+
+local function flash_path()
+	local sid = tostring(dsp.context.authsession or "")
+	sid = sid:gsub("[^%w]", "")
+	if sid == "" then sid = "anon" end
+	return "/tmp/rclonemount-flash." .. sid
+end
+
 local function flash(msg, kind)
-	local s = http.getsession()
-	s.rclonemount_flash = msg or ""
-	s.rclonemount_flash_kind = kind or "info"
+	local p = flash_path()
+	local fh = io.open(p, "w")
+	if not fh then return end
+	fh:write((kind == "error") and "e" or "i", "\n", msg or "")
+	fh:close()
+end
+
+local function flash_take()
+	local p = flash_path()
+	local fh = io.open(p, "r")
+	if not fh then return nil, nil end
+	local body = fh:read("*a") or ""
+	fh:close()
+	os.remove(p)
+	local kind, msg = body:match("^(%a)\n(.*)$")
+	if not kind then return nil, nil end
+	return msg, (kind == "e") and "error" or "info"
+end
+
+-- 顺手清理过期提示文件，避免 /tmp 里越攒越多。
+-- nixio 在某些固件上缺 fs 模块，取不到时间就按文件名里的会话 id 兜底删掉，
+-- 任何一步出错都只跳过清理，绝不能让状态页 500。
+local function flash_sweep()
+	local now = os.time()
+	local ok, p = pcall(io.popen, "ls -1 /tmp/rclonemount-flash.* 2>/dev/null")
+	if not ok or not p then return end
+	local okfs, fs = pcall(require, "nixio.fs")
+	for f in p:lines() do
+		local mt = nil
+		if okfs and fs and fs.stat then
+			local oks, st = pcall(fs.stat, f)
+			if oks and st then mt = st.mtime end
+		end
+		if not mt or (now - mt) > FLASH_TTL then
+			pcall(os.remove, f)
+		end
+	end
+	p:close()
 end
 
 function action_status()
-	local s = http.getsession()
-	local flash_msg, flash_kind = s.rclonemount_flash, s.rclonemount_flash_kind
-	s.rclonemount_flash, s.rclonemount_flash_kind = nil, nil
+	flash_sweep()
+	local flash_msg, flash_kind = flash_take()
 	luci.template.render("rclonemount/status", {
 		info  = collect(),
 		token = dsp.context.authtoken or "",
